@@ -1,22 +1,21 @@
-// Public 3D Map Component: WebGL hardware validation, lazy scene mounting,
-// camera framing helpers, tour playback deck, camera angle presets,
-// and quick-jump hotspot / island territory focus chips.
+// Public 3D Map Component: Hardware-checked WebGL scene, unit-extruded 36 jurisdictions,
+// 5 visual geometry modes, data-driven sequential/diverging legends, camera framing presets,
+// fit-to-selection, guided hotspot playback, and accessible keyboard list fallback.
 
-import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas } from '@react-three/fiber';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { VisibleCanvas } from '../VisibleCanvas';
 import {
   AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Compass,
+  Crosshair,
   Pause,
   Play,
-  RotateCcw,
   Square,
-  Crosshair,
-  Navigation as NavigationIcon,
   Layers,
-  Sliders,
+  List,
+  Box,
   Maximize2,
   Minimize2,
 } from 'lucide-react';
@@ -24,19 +23,24 @@ import type { ProjectedFeature } from '../lib/geo';
 import { toScene, type Frame } from './geometry';
 import { sceneUnionBounds, useMapData, type RenderMode3D } from './useMapData';
 import { cameraStore, useCameraStore } from './cameraStore';
-import { MapScene } from './MapScene';
+import { MapScene, type CityMarker } from './MapScene';
+import { useMotionReduced } from '../motion-preferences';
+import { MotionSlider, MotionTabs } from '../components/MotionControls';
 
 export interface IndiaMap3DProps {
   cases: Map<string, number>;
   selected: string | null;
+  compareTarget?: string | null;
   year: number;
   dark: boolean;
   onHover?: (name: string | null) => void;
   onSelect: (name: string) => void;
-  /** Compact mode drops the tour bar (used for the overview preview). */
   compact?: boolean;
-  /** Label for the metric shown in tooltips. Defaults to "REGISTERED FIRs". */
   metricName?: string;
+  colorScale?: 'sequential' | 'diverging';
+  valueFormatter?: (v: number) => string;
+  cityMarkers?: CityMarker[];
+  dataModeSlot?: ReactNode;
 }
 
 type TourStop =
@@ -46,10 +50,10 @@ type TourStop =
 function hasWebGL(): boolean {
   try {
     const c = document.createElement('canvas');
-    return !!(
-      window.WebGLRenderingContext &&
-      (c.getContext('webgl2') || c.getContext('webgl'))
-    );
+    if (!window.WebGLRenderingContext) return false;
+    const context = c.getContext('webgl2') || c.getContext('webgl');
+    context?.getExtension('WEBGL_lose_context')?.loseContext();
+    return Boolean(context);
   } catch {
     return false;
   }
@@ -59,67 +63,83 @@ function frameFeature(f: ProjectedFeature, frame: Frame) {
   const [x, z] = toScene(f.centroid[0], f.centroid[1], frame);
   const w = (f.bbox.maxX - f.bbox.minX) * frame.scale;
   const h = (f.bbox.maxY - f.bbox.minY) * frame.scale;
-  const size = Math.max(w, h, 0.4);
-  const dist = size * 2.6 + 1.6;
+  const size = Math.max(w, h, 0.14);
+  const dist = Math.max(size * 1.75, 1.45);
   return {
-    position: [x + dist * 0.42, dist * 0.95, z + dist * 0.62] as [number, number, number],
+    position: [x + dist * 0.35, dist * 0.95, z + dist * 0.68] as [number, number, number],
     target: [x, 0, z] as [number, number, number],
-    distance: dist,
   };
 }
 
 function frameIndia(frame: Frame, ordered: ProjectedFeature[]) {
   const b = sceneUnionBounds(ordered, frame);
-  if (!b) return { position: [0, 12, 9] as [number, number, number], target: [0, 0, 0] as [number, number, number] };
-  const cx = (b.minX + b.maxX) / 2;
-  const cz = (b.minZ + b.maxZ) / 2;
-  const w = b.maxX - b.minX;
-  const h = b.maxZ - b.minZ;
-  const span = Math.max(w, h);
-  return {
-    position: [cx + span * 0.12, span * 1.55, cz + span * 0.82] as [number, number, number],
-    target: [cx, 0, cz] as [number, number, number],
-  };
-}
-
-function frameOrtho(frame: Frame, ordered: ProjectedFeature[]) {
-  const b = sceneUnionBounds(ordered, frame);
-  if (!b) return { position: [0, 15, 0.01] as [number, number, number], target: [0, 0, 0] as [number, number, number] };
+  if (!b) {
+    return {
+      position: [0, 10.5, 8.2] as [number, number, number],
+      target: [0, 0, 0] as [number, number, number],
+    };
+  }
   const cx = (b.minX + b.maxX) / 2;
   const cz = (b.minZ + b.maxZ) / 2;
   const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
   return {
-    position: [cx, span * 1.35, cz + 0.001] as [number, number, number],
-    target: [cx, 0, cz] as [number, number, number],
+    position: [cx + span * 0.08, span * 1.02, cz + span * 0.78] as [number, number, number],
+    target: [cx, 0.15, cz] as [number, number, number],
   };
 }
 
 function framePerspective(frame: Frame, ordered: ProjectedFeature[]) {
   const b = sceneUnionBounds(ordered, frame);
-  if (!b) return { position: [0, 8, 12] as [number, number, number], target: [0, 0, 0] as [number, number, number] };
+  if (!b) {
+    return {
+      position: [-4, 8, 11] as [number, number, number],
+      target: [0, 0, 0] as [number, number, number],
+    };
+  }
   const cx = (b.minX + b.maxX) / 2;
   const cz = (b.minZ + b.maxZ) / 2;
   const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
   return {
-    position: [cx - span * 0.35, span * 0.75, cz + span * 0.95] as [number, number, number],
+    position: [cx - span * 0.38, span * 0.78, cz + span * 1.02] as [number, number, number],
     target: [cx, 0, cz] as [number, number, number],
   };
 }
 
-const QUICK_HOTSPOTS = ['Telangana', 'Maharashtra', 'Karnataka', 'Uttar Pradesh', 'Delhi'];
-const QUICK_ISLANDS = ['Andaman and Nicobar Islands', 'Lakshadweep'];
+function frameTopDown(frame: Frame, ordered: ProjectedFeature[]) {
+  const b = sceneUnionBounds(ordered, frame);
+  if (!b) {
+    return {
+      position: [0, 14, 0.5] as [number, number, number],
+      target: [0, 0, 0] as [number, number, number],
+    };
+  }
+  const cx = (b.minX + b.maxX) / 2;
+  const cz = (b.minZ + b.maxZ) / 2;
+  const span = Math.max(b.maxX - b.minX, b.maxZ - b.minZ);
+  return {
+    position: [cx, span * 1.48, cz + 0.3] as [number, number, number],
+    target: [cx, 0, cz] as [number, number, number],
+  };
+}
 
 export function IndiaMap3D({
   cases,
   selected,
+  compareTarget = null,
   year,
   dark,
   onHover,
   onSelect,
   compact = false,
-  metricName,
+  metricName = 'Registered cases',
+  colorScale = 'sequential',
+  valueFormatter,
+  cityMarkers = [],
+  dataModeSlot,
 }: IndiaMap3DProps) {
   const [webgl] = useState(hasWebGL);
+  const [webglLost, setWebglLost] = useState(false);
+  const [viewMode, setViewMode] = useState<'3d' | 'list'>('3d');
   const [hovered, setHovered] = useState<string | null>(null);
   const [renderMode, setRenderMode] = useState<RenderMode3D>('prism');
   const [heightScale, setHeightScale] = useState<number>(1.2);
@@ -129,30 +149,70 @@ export function IndiaMap3D({
   const containerRef = useRef<HTMLDivElement>(null);
   const camera = useCameraStore();
   const tourTimer = useRef<number | null>(null);
+  const reducedMotion = useMotionReduced();
+
+  useEffect(() => {
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (tourTimer.current) window.clearInterval(tourTimer.current);
+      cameraStore.setTour('idle');
+      cameraStore.setTourIndex(0);
+      cameraStore.clearGoal();
+    };
+  }, []);
 
   const toggleFullscreen = () => {
     if (!containerRef.current) return;
     if (!document.fullscreenElement) {
-      containerRef.current.requestFullscreen().then(() => setIsFullscreen(true)).catch(() => { });
+      containerRef.current.requestFullscreen().catch(() => {});
     } else {
-      document.exitFullscreen().then(() => setIsFullscreen(false)).catch(() => { });
+      document.exitFullscreen().catch(() => {});
     }
   };
 
-  const intensity = useMemo(() => {
+  const { intensity, signedIntensity, legendRange } = useMemo(() => {
     const out = new Map<string, number>();
-    let max = 0;
-    for (const v of cases.values()) max = Math.max(max, v);
-    for (const [k, v] of cases) out.set(k, max > 0 ? v / max : 0);
-    return out;
+    const signedOut = new Map<string, number>();
+    const vals = [...cases.values()].filter((v) => Number.isFinite(v));
+    let maxPos = 0;
+    let maxAbs = 0;
+    for (const v of vals) {
+      maxPos = Math.max(maxPos, v);
+      maxAbs = Math.max(maxAbs, Math.abs(v));
+    }
+    for (const [k, v] of cases) {
+      out.set(k, maxPos > 0 ? Math.max(0, v) / maxPos : 0);
+      signedOut.set(k, maxAbs > 0 ? v / maxAbs : 0);
+    }
+    const min = vals.length ? Math.min(...vals) : 0;
+    const max = vals.length ? Math.max(...vals) : 0;
+    return {
+      intensity: out,
+      signedIntensity: signedOut,
+      legendRange: { min, max },
+    };
   }, [cases]);
 
   const mapData = useMapData({ cases, year, heightScale, renderMode });
 
+  const flyTo = useCallback(
+    (position: [number, number, number], target: [number, number, number], duration: number) => {
+      cameraStore.flyTo(position, target, reducedMotion ? 0 : duration);
+    },
+    [reducedMotion],
+  );
+
   const tourStops = useMemo<TourStop[]>(() => {
     if (!mapData.ready) return [];
-    const byCases = [...mapData.ordered].sort((a, b) => (cases.get(b.name) ?? 0) - (cases.get(a.name) ?? 0));
-    const top = byCases.slice(0, 8);
+    const byVal = [...mapData.ordered]
+      .filter((f) => cases.has(f.name))
+      .sort((a, b) => Math.abs(cases.get(b.name) ?? 0) - Math.abs(cases.get(a.name) ?? 0));
+    const top = byVal.slice(0, 8);
     return [
       { label: 'National Overview', kind: 'india' as const },
       ...top.map((f) => ({ label: f.name, kind: 'state' as const, name: f.name })),
@@ -165,21 +225,21 @@ export function IndiaMap3D({
       if (!stop || !mapData.ready) return;
       if (stop.kind === 'india') {
         const f = frameIndia(mapData.frame, mapData.ordered);
-        cameraStore.flyTo(f.position, f.target, 1.6);
+        flyTo(f.position, f.target, 1.0);
         setHovered(null);
       } else {
         const feat = mapData.features.get(stop.name);
         if (!feat) return;
         const f = frameFeature(feat, mapData.frame);
-        cameraStore.flyTo(f.position, f.target, 1.5);
+        flyTo(f.position, f.target, 1.0);
         setHovered(stop.name);
       }
     },
-    [tourStops, mapData],
+    [tourStops, mapData, flyTo],
   );
 
   useEffect(() => {
-    if (camera.tour !== 'playing' || tourStops.length === 0) {
+    if (reducedMotion || camera.tour !== 'playing' || tourStops.length === 0) {
       if (tourTimer.current) {
         window.clearInterval(tourTimer.current);
         tourTimer.current = null;
@@ -195,15 +255,19 @@ export function IndiaMap3D({
     return () => {
       if (tourTimer.current) window.clearInterval(tourTimer.current);
     };
-  }, [camera.tour, camera.tourSpeed, tourStops.length, flyToStop]);
+  }, [camera.tour, camera.tourSpeed, tourStops.length, flyToStop, reducedMotion]);
+
+  useEffect(() => {
+    if (reducedMotion) cameraStore.setTour('idle');
+  }, [reducedMotion]);
 
   const didInitialFly = useRef(false);
   useEffect(() => {
     if (!mapData.ready || didInitialFly.current) return;
     didInitialFly.current = true;
     const f = frameIndia(mapData.frame, mapData.ordered);
-    cameraStore.flyTo(f.position, f.target, 1.7);
-  }, [mapData.ready, mapData]);
+    flyTo(f.position, f.target, 0.8);
+  }, [mapData.ready, mapData.frame, mapData.ordered, flyTo]);
 
   const lastSelected = useRef<string | null>(selected);
   useEffect(() => {
@@ -212,51 +276,103 @@ export function IndiaMap3D({
     const feat = mapData.features.get(selected);
     if (!feat) return;
     const f = frameFeature(feat, mapData.frame);
-    cameraStore.flyTo(f.position, f.target, 1.4);
-  }, [selected, mapData]);
+    flyTo(f.position, f.target, 0.85);
+  }, [selected, mapData.ready, mapData.features, mapData.frame, flyTo]);
 
   const resetView = useCallback(() => {
     if (!mapData.ready) return;
     const f = frameIndia(mapData.frame, mapData.ordered);
-    cameraStore.flyTo(f.position, f.target, 1.3);
-  }, [mapData]);
+    flyTo(f.position, f.target, 0.85);
+  }, [mapData.ready, mapData.frame, mapData.ordered, flyTo]);
 
-  const setOrthoView = useCallback(() => {
-    if (!mapData.ready) return;
-    const f = frameOrtho(mapData.frame, mapData.ordered);
-    cameraStore.flyTo(f.position, f.target, 1.3);
-  }, [mapData]);
+  const fitSelected = useCallback(() => {
+    if (!mapData.ready || !selected) return;
+    const feat = mapData.features.get(selected);
+    if (!feat) return;
+    const f = frameFeature(feat, mapData.frame);
+    flyTo(f.position, f.target, 0.85);
+  }, [mapData.ready, mapData.features, mapData.frame, selected, flyTo]);
 
   const setPerspectiveView = useCallback(() => {
     if (!mapData.ready) return;
     const f = framePerspective(mapData.frame, mapData.ordered);
-    cameraStore.flyTo(f.position, f.target, 1.3);
-  }, [mapData]);
+    flyTo(f.position, f.target, 0.85);
+  }, [mapData.ready, mapData.frame, mapData.ordered, flyTo]);
+
+  const setTopDownView = useCallback(() => {
+    if (!mapData.ready) return;
+    const f = frameTopDown(mapData.frame, mapData.ordered);
+    flyTo(f.position, f.target, 0.85);
+  }, [mapData.ready, mapData.frame, mapData.ordered, flyTo]);
 
   const jumpToJurisdiction = useCallback(
     (name: string) => {
-      if (!mapData.ready) return;
-      const feat = mapData.features.get(name);
-      if (feat) {
-        const f = frameFeature(feat, mapData.frame);
-        cameraStore.flyTo(f.position, f.target, 1.4);
+      if (mapData.ready) {
+        const feat = mapData.features.get(name);
+        if (feat) {
+          const f = frameFeature(feat, mapData.frame);
+          flyTo(f.position, f.target, 0.85);
+        }
       }
+      lastSelected.current = name;
       onSelect(name);
     },
-    [mapData, onSelect],
+    [mapData.ready, mapData.features, mapData.frame, onSelect, flyTo],
   );
 
-  if (!webgl) {
+  const sortedList = useMemo(() => {
+    return [...mapData.ordered].sort(
+      (a, b) => (cases.get(b.name) ?? -Infinity) - (cases.get(a.name) ?? -Infinity),
+    );
+  }, [mapData.ordered, cases]);
+
+  const fmtVal = (v: number) => (valueFormatter ? valueFormatter(v) : v.toLocaleString('en-IN'));
+
+  if (!webgl || webglLost || viewMode === 'list') {
     return (
-      <div className="map-fallback">
-        <AlertTriangle size={16} />
-        <div>
-          <strong>Hardware WebGL Acceleration Unavailable</strong>
-          <p>
-            WebGL is disabled in your browser environment. Please enable hardware acceleration in your
-            browser settings to experience the interactive 3D choropleth.
-          </p>
+      <div className="flat-map-fallback" aria-label="State and union territory case list">
+        <div className="flat-fallback-header">
+          <div>
+            <strong>
+              {!webgl || webglLost
+                ? '3D WebGL view unavailable — showing accessible jurisdiction grid'
+                : `All ${mapData.ordered.length || 36} Jurisdictions · ${metricName} (${year})`}
+            </strong>
+            <p>Select any state or union territory to inspect its dossier.</p>
+          </div>
+          {webgl && !webglLost && (
+            <button
+              type="button"
+              className="map-toggle-btn active"
+              onClick={() => setViewMode('3d')}
+            >
+              <Box size={13} />
+              <span>Return to 3D Map</span>
+            </button>
+          )}
         </div>
+        <ul>
+          {sortedList.map(({ name, category }) => {
+            const val = cases.get(name);
+            const isSel = selected === name;
+            return (
+              <li key={name}>
+                <button
+                  type="button"
+                  className={isSel ? 'active-fallback-row' : ''}
+                  aria-label={`${name}, ${val != null ? fmtVal(val) : 'no telemetry'}`}
+                  onClick={() => onSelect(name)}
+                >
+                  <span>
+                    {name}
+                    {category === 'Union Territory' ? ' (UT)' : ''}
+                  </span>
+                  <strong className="tabular-num">{val != null ? fmtVal(val) : '—'}</strong>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
       </div>
     );
   }
@@ -264,7 +380,7 @@ export function IndiaMap3D({
   if (mapData.error) {
     return (
       <div className="map-fallback">
-        <AlertTriangle size={16} />
+        <AlertTriangle size={18} />
         <div>
           <strong>Boundary Dataset Error</strong>
           <p>{mapData.error}</p>
@@ -278,12 +394,20 @@ export function IndiaMap3D({
       ref={containerRef}
       className={`map3d-wrapper ${compact ? 'compact-wrapper' : ''} ${isFullscreen ? 'fullscreen-map' : ''}`}
     >
-      <Canvas
+      <VisibleCanvas
         shadows
-        dpr={[1, 1.75]}
         camera={{ position: [0, 12, 9], fov: 40, near: 0.1, far: 200 }}
-        gl={{ antialias: true, alpha: true }}
-        onPointerMissed={() => onHover?.(null)}
+        gl={{ antialias: true, alpha: true, powerPreference: 'high-performance' }}
+        onPointerMissed={() => {
+          setHovered(null);
+          onHover?.(null);
+        }}
+        onCreated={({ gl }) => {
+          gl.domElement.addEventListener('webglcontextlost', (ev) => {
+            ev.preventDefault();
+            setWebglLost(true);
+          });
+        }}
       >
         <Suspense fallback={null}>
           {mapData.ready && (
@@ -291,26 +415,38 @@ export function IndiaMap3D({
               ordered={mapData.ordered}
               frame={mapData.frame}
               geometries={mapData.geometries}
+              perimeters={mapData.perimeters}
               depths={mapData.depths}
+              metricHeights={mapData.metricHeights}
               intensity={intensity}
+              signedIntensity={signedIntensity}
+              colorScale={colorScale}
               cases={cases}
               selected={selected}
+              compareTarget={compareTarget}
               hovered={hovered}
               year={year}
+              compact={compact}
               showBorders={showBorders}
               showLabels={showLabels}
               renderMode={renderMode}
               metricName={metricName}
+              valueFormatter={valueFormatter}
+              cityMarkers={cityMarkers}
               onHover={(n) => {
                 setHovered(n);
                 onHover?.(n);
               }}
-              onSelect={onSelect}
+              onSelect={(n) => {
+                lastSelected.current = n;
+                onSelect(n);
+              }}
               dark={dark}
+              motionReduced={reducedMotion}
             />
           )}
         </Suspense>
-      </Canvas>
+      </VisibleCanvas>
 
       {!mapData.ready && (
         <div className="map3d-loading">
@@ -319,165 +455,155 @@ export function IndiaMap3D({
         </div>
       )}
 
-      {/* Floating Precision Camera Deck & Guided Tour Bar */}
+      {/* Legend */}
+      <div className="map-case-legend" aria-label="Map metric legend">
+        <strong>
+          {metricName} ({year})
+        </strong>
+        <div className="map-legend-scale">
+          <span className="tabular-num">{fmtVal(legendRange.min)}</span>
+          <span
+            className={`map-legend-gradient ${colorScale === 'diverging' ? 'diverging' : ''}`}
+            aria-hidden="true"
+          />
+          <span className="tabular-num">{fmtVal(legendRange.max)}</span>
+        </div>
+        <div className="map-legend-zero">
+          <span className="map-legend-zero-swatch" aria-hidden="true" />
+          <span>Zero or unavailable</span>
+        </div>
+        {mapData.ready && !compact && (
+          <div className="map-legend-geo-meta">
+            {mapData.geometryStats.jurisdictionCount} regions ·{' '}
+            {mapData.geometryStats.simplifiedVertices.toLocaleString()} simplified vertices
+          </div>
+        )}
+      </div>
+
+      {/* Full-Cockpit Floating Controls */}
       {!compact && (
         <div className="map-controls-overlay">
-          {/* Top Left: Perspective Presets */}
-          <div className="camera-presets-bar">
-            <span className="preset-label">ANGLE:</span>
-            <button
-              className="preset-btn"
-              onClick={resetView}
-              title="Overview (National framing)"
-            >
-              Overview
-            </button>
-            <button
-              className="preset-btn"
-              onClick={setOrthoView}
-              title="Top-Down 2D Cartographic Angle"
-            >
-              Top-Down
-            </button>
-            <button
-              className="preset-btn"
-              onClick={setPerspectiveView}
-              title="Cinematic 3D Angle"
-            >
-              Perspective
-            </button>
-          </div>
+          <div className="map-hud-top-left">
+            {dataModeSlot && <div className="map-data-mode-slot">{dataModeSlot}</div>}
 
-          {/* Top Center: 3D Visualization Controls Bar */}
-          <div className="map-render-controls">
-            <div className="map-render-mode-group" title="3D Visualization Style">
-              <button
-                className={`map-render-mode-btn ${renderMode === 'prism' ? 'active' : ''}`}
-                onClick={() => setRenderMode('prism')}
-                title="3D Extruded Boundary Prisms"
-              >
-                Prism
+            <div className="camera-presets-bar">
+              <button type="button" className="preset-btn" onClick={resetView} title="Default India overview">
+                Reset
               </button>
-              <button
-                className={`map-render-mode-btn ${renderMode === 'column' ? 'active' : ''}`}
-                onClick={() => setRenderMode('column')}
-                title="3D Vertical Cylindrical Columns"
-              >
-                Column
+              <button type="button" className="preset-btn" onClick={setPerspectiveView} title="Oblique 3D perspective">
+                3D Tilt
               </button>
-              <button
-                className={`map-render-mode-btn ${renderMode === 'bubble' ? 'active' : ''}`}
-                onClick={() => setRenderMode('bubble')}
-                title="3D Floating Spherical Bubble Clusters"
-              >
-                Bubble
+              <button type="button" className="preset-btn" onClick={setTopDownView} title="Top-down orthographic angle">
+                Top-Down
               </button>
+              {selected && (
+                <button
+                  type="button"
+                  className="preset-btn"
+                  onClick={fitSelected}
+                  title={`Center camera on ${selected}`}
+                >
+                  <Crosshair size={11} /> Fit
+                </button>
+              )}
               <button
-                className={`map-render-mode-btn ${renderMode === 'bar_matrix' ? 'active' : ''}`}
-                onClick={() => setRenderMode('bar_matrix')}
-                title="3D Rectangular Bar Matrix Towers"
+                type="button"
+                className="preset-btn"
+                onClick={() => setViewMode('list')}
+                title="Switch to accessible keyboard list"
               >
-                Bar Matrix
-              </button>
-              <button
-                className={`map-render-mode-btn ${renderMode === 'choropleth' ? 'active' : ''}`}
-                onClick={() => setRenderMode('choropleth')}
-                title="Flat Surface Choropleth"
-              >
-                Choropleth
+                <List size={12} />
+                <span>List</span>
               </button>
             </div>
 
-            {renderMode !== 'choropleth' && (
-              <div className="map-scale-slider-wrap" title="Adjust 3D Extrusion Elevation Scale">
-                <span>ELEV:</span>
-                <input
-                  type="range"
-                  min="0.4"
-                  max="2.5"
-                  step="0.1"
+            <div className="map-render-controls">
+              <MotionTabs
+                value={renderMode}
+                options={[
+                  { value: 'prism', label: 'Prism' },
+                  { value: 'column', label: 'Column' },
+                  { value: 'bubble', label: 'Bubble' },
+                  { value: 'bar_matrix', label: 'Bars' },
+                  { value: 'choropleth', label: 'Flat' },
+                ]}
+                onChange={setRenderMode}
+                label="Map style"
+                className="map-render-mode-group"
+                tabClassName="map-render-mode-btn"
+              />
+
+              {renderMode !== 'choropleth' && (
+                <MotionSlider
+                  label="Height"
+                  min={0.4}
+                  max={2.4}
+                  step={0.1}
                   value={heightScale}
-                  onChange={(e) => setHeightScale(parseFloat(e.target.value))}
+                  onChange={setHeightScale}
+                  formatValue={(value) => `${value.toFixed(1)}×`}
+                  className="map-motion-slider"
                 />
-                <span>{heightScale.toFixed(1)}×</span>
+              )}
+
+              <div className="map-display-toggles">
+                <button
+                  type="button"
+                  className={`map-toggle-btn ${showBorders ? 'active' : ''}`}
+                  onClick={() => setShowBorders((prev) => !prev)}
+                  title="Toggle State Boundary Lines"
+                >
+                  <Layers size={12} />
+                  <span>Borders</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`map-toggle-btn ${showLabels ? 'active' : ''}`}
+                  onClick={() => setShowLabels((prev) => !prev)}
+                  title="Toggle State Labels"
+                >
+                  <span>Labels</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="map-toggle-btn"
+                  onClick={toggleFullscreen}
+                  title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                  aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+                >
+                  {isFullscreen ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                </button>
               </div>
-            )}
-
-            <button
-              className={`map-toggle-btn ${showBorders ? 'active' : ''}`}
-              onClick={() => setShowBorders((prev) => !prev)}
-              title="Toggle State Boundary Lines"
-            >
-              <Layers size={11} />
-              <span>Borders</span>
-            </button>
-
-            <button
-              className={`map-toggle-btn ${showLabels ? 'active' : ''}`}
-              onClick={() => setShowLabels((prev) => !prev)}
-              title="Toggle State Names and Micro-Tags"
-            >
-              <span>Labels</span>
-            </button>
-
-            <button
-              className="map-toggle-btn"
-              onClick={toggleFullscreen}
-              title={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
-            >
-              {isFullscreen ? <Minimize2 size={11} /> : <Maximize2 size={11} />}
-            </button>
-          </div>
-
-          {/* Top Right: Cartographic Compass & Coordinate Readout */}
-          <div className="map-compass-hud" title="Geographic Orientation: True North">
-            <div className="compass-rose">
-              <NavigationIcon size={12} className="compass-needle" />
-              <span>N</span>
-            </div>
-            <div className="coord-readout">
-              <span>WGS84</span>
-              <small>20.59° N, 78.96° E</small>
             </div>
           </div>
 
-          {/* Quick Jurisdiction Jump Bar (Bottom Right) */}
           <div className="quick-jump-bar">
-            <span className="quick-jump-title">
-              <Crosshair size={11} />
-              <span>FLY TO:</span>
-            </span>
-            <div className="quick-jump-chips">
-              {QUICK_HOTSPOTS.map((name) => (
-                <button
-                  key={name}
-                  className={`quick-chip ${selected === name ? 'active-chip' : ''}`}
-                  onClick={() => jumpToJurisdiction(name)}
-                  title={`Center camera on ${name}`}
-                >
+            <label htmlFor="map-region-select">Jump to</label>
+            <select
+              id="map-region-select"
+              aria-label="Jump to a state or union territory on the map"
+              value={selected ?? ''}
+              onChange={(event) => jumpToJurisdiction(event.target.value)}
+            >
+              <option value="" disabled>
+                Select jurisdiction…
+              </option>
+              {mapData.ordered.map(({ name }) => (
+                <option key={name} value={name}>
                   {name}
-                </button>
+                </option>
               ))}
-              <span className="quick-chip-sep">|</span>
-              {QUICK_ISLANDS.map((name) => (
-                <button
-                  key={name}
-                  className={`quick-chip island-chip ${selected === name ? 'active-chip' : ''}`}
-                  onClick={() => jumpToJurisdiction(name)}
-                  title={`Inspect island jurisdiction: ${name}`}
-                >
-                  {name === 'Andaman and Nicobar Islands' ? 'Andaman & Nicobar' : 'Lakshadweep'}
-                </button>
-              ))}
-            </div>
+            </select>
           </div>
 
-          {/* Bottom Left: Guided Tour Controls */}
           <div className="tour-control-deck">
             <div className="tour-action-row">
               <button
+                type="button"
                 className="tour-btn primary-tour-btn"
-                title={camera.tour === 'playing' ? 'Pause tour' : 'Start guided intelligence tour'}
+                title={camera.tour === 'playing' ? 'Pause tour' : 'Start guided hotspot tour'}
                 onClick={() => {
                   if (camera.tour === 'playing') {
                     cameraStore.setTour('paused');
@@ -486,47 +612,53 @@ export function IndiaMap3D({
                     flyToStop(camera.tourIndex);
                   }
                 }}
-                disabled={tourStops.length === 0}
+                disabled={tourStops.length === 0 || reducedMotion}
               >
                 {camera.tour === 'playing' ? <Pause size={13} /> : <Play size={13} />}
                 <span>
                   {camera.tour === 'playing'
                     ? 'Pause'
                     : camera.tour === 'paused'
-                      ? 'Resume Tour'
-                      : 'Start Tour'}
+                      ? 'Resume'
+                      : 'Hotspot Tour'}
                 </span>
               </button>
 
               <button
+                type="button"
                 className="tour-btn ghost-tour-btn"
                 title="Previous stop"
+                aria-label="Previous stop"
                 onClick={() => {
                   const i = (camera.tourIndex - 1 + tourStops.length) % Math.max(1, tourStops.length);
                   cameraStore.setTourIndex(i);
                   flyToStop(i);
                 }}
-                disabled={tourStops.length === 0}
+                disabled={tourStops.length === 0 || reducedMotion}
               >
                 <ChevronLeft size={14} />
               </button>
 
               <button
+                type="button"
                 className="tour-btn ghost-tour-btn"
                 title="Next stop"
+                aria-label="Next stop"
                 onClick={() => {
                   const i = (camera.tourIndex + 1) % Math.max(1, tourStops.length);
                   cameraStore.setTourIndex(i);
                   flyToStop(i);
                 }}
-                disabled={tourStops.length === 0}
+                disabled={tourStops.length === 0 || reducedMotion}
               >
                 <ChevronRight size={14} />
               </button>
 
               <button
+                type="button"
                 className="tour-btn ghost-tour-btn"
                 title="Stop tour"
+                aria-label="Stop tour"
                 onClick={() => {
                   cameraStore.setTour('idle');
                   cameraStore.setTourIndex(0);
@@ -538,17 +670,10 @@ export function IndiaMap3D({
                 <Square size={12} />
               </button>
 
-              <button
-                className="tour-btn ghost-tour-btn"
-                title="Reset Camera Framing"
-                onClick={resetView}
-              >
-                <RotateCcw size={13} />
-              </button>
-
               <div className="tour-speed-select" title="Camera Fly-to Speed">
                 <Compass size={12} />
                 <select
+                  aria-label="Tour speed"
                   value={camera.tourSpeed}
                   onChange={(e) => cameraStore.setTourSpeed(Number(e.target.value))}
                 >
@@ -565,8 +690,8 @@ export function IndiaMap3D({
                 <span className="status-indicator-dot" />
                 <span>
                   {camera.tour === 'idle'
-                    ? 'Tour Ready · Press Start to tour top cybercrime hotspots'
-                    : `Stop ${camera.tourIndex + 1} of ${tourStops.length} · ${tourStops[camera.tourIndex]?.label ?? ''}`}
+                    ? `Tour Ready · ${tourStops.length - 1} hotspots`
+                    : `Stop ${camera.tourIndex + 1}/${tourStops.length} · ${tourStops[camera.tourIndex]?.label ?? ''}`}
                 </span>
               </div>
             )}

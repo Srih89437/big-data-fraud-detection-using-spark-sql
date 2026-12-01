@@ -1,20 +1,4 @@
-// Left Vertical Sidebar (Portrait) Navigation System
-// Complies strictly with Section C0:
-// - Fixed vertical left sidebar (~232px width, collapsible to ~64px icon rail)
-// - NO horizontal top menu on desktop/tablet
-// - Exactly 7 items in exact wording and order:
-//   1. Overview — 1
-//   2. India 3D Map — 2
-//   3. State Dossier — 3 (with currently selected state shown as secondary line)
-//   4. National Analytics — 4
-//   5. Data Explorer — 5
-//   6. Dataset Studio — 6
-//   7. Methodology — 7
-// - Framer Motion layoutId sliding active indicator + amber marker
-// - Bottom health pill, theme toggle, help (?), and collapse toggle
-
-import React, { useState } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Map as MapIcon,
@@ -23,262 +7,289 @@ import {
   Database,
   Box,
   FileText,
-  Sun,
-  Moon,
+  Home,
+  Search,
   HelpCircle,
-  ChevronLeft,
-  ChevronRight,
+  Menu,
   X,
+  Activity,
+  ShieldAlert,
+  Terminal,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { IndiaPrismMark } from './IndiaPrismMark';
+import { FraudLensMark } from './IndiaPrismMark';
 
 export type AppRoute =
+  | 'home'
   | 'overview'
   | 'map'
   | 'state'
   | 'analytics'
+  | 'analytics3d'
   | 'explorer'
   | 'studio'
+  | 'fraud'
+  | 'sql'
   | 'methodology';
 
 export interface NavItemDef {
   id: AppRoute;
   path: string;
   label: string;
-  shortcut: string;
+  shortLabel: string;
   icon: LucideIcon;
   description: string;
 }
 
 export const NAV_ITEMS: NavItemDef[] = [
   {
+    id: 'home',
+    path: '/',
+    label: 'HOME',
+    shortLabel: 'HOME',
+    icon: Home,
+    description: 'Platform showcase & live summary',
+  },
+  {
     id: 'overview',
     path: '/app',
-    label: 'Overview',
-    shortcut: '1',
+    label: 'OVERVIEW',
+    shortLabel: 'OVERVIEW',
     icon: LayoutDashboard,
-    description: 'National overview',
+    description: 'National fraud & cybercrime overview',
   },
   {
     id: 'map',
     path: '/app/map',
-    label: 'India 3D Map',
-    shortcut: '2',
+    label: '3D MAP',
+    shortLabel: 'MAP',
     icon: MapIcon,
-    description: 'Cases by jurisdiction',
+    description: 'Interactive 3D India geospatial radar',
   },
   {
     id: 'state',
     path: '/app/state',
-    label: 'State Dossier',
-    shortcut: '3',
+    label: 'DOSSIER',
+    shortLabel: 'DOSSIER',
     icon: Compass,
-    description: 'Yearly state profile',
+    description: 'Jurisdiction intelligence profile',
   },
   {
     id: 'analytics',
     path: '/app/analytics',
-    label: 'National Analytics',
-    shortcut: '4',
+    label: 'ANALYTICS',
+    shortLabel: 'ANALYTICS',
     icon: BarChart3,
-    description: 'National trends',
+    description: 'National trends & distribution',
+  },
+  {
+    id: 'analytics3d',
+    path: '/app/3d-analytics',
+    label: '3D ANALYTICS',
+    shortLabel: '3D CHARTS',
+    icon: Box,
+    description: 'Interactive 3D crime, trend & fraud scenes',
   },
   {
     id: 'explorer',
     path: '/app/data',
-    label: 'Data Explorer',
-    shortcut: '5',
+    label: 'EXPLORER',
+    shortLabel: 'EXPLORER',
     icon: Database,
-    description: 'Search and compare cases',
+    description: '36-jurisdiction audit matrix & export',
   },
   {
     id: 'studio',
     path: '/app/studio',
-    label: 'Dataset Studio',
-    shortcut: '6',
+    label: 'STUDIO',
+    shortLabel: 'STUDIO',
     icon: Box,
-    description: 'Explore custom datasets',
+    description: 'Custom big data CSV/3D workspace',
+  },
+  {
+    id: 'fraud',
+    path: '/app/fraud',
+    label: 'FRAUD ENGINE',
+    shortLabel: 'FRAUD',
+    icon: ShieldAlert,
+    description: 'Spark SQL anomaly detection & investigation',
+  },
+  {
+    id: 'sql',
+    path: '/app/sql',
+    label: 'SPARK SQL',
+    shortLabel: 'SQL',
+    icon: Terminal,
+    description: 'Live read-only Spark SQL query console',
   },
   {
     id: 'methodology',
     path: '/app/method',
-    label: 'Methodology',
-    shortcut: '7',
+    label: 'SPECS',
+    shortLabel: 'SPECS',
     icon: FileText,
-    description: 'Data and processing notes',
+    description: 'Spark SQL architecture & data specs',
   },
 ];
 
-interface SidebarProps {
+interface TopNavProps {
   currentRoute: AppRoute;
   onNavigate: (route: AppRoute, path: string) => void;
   selectedState: string | null;
-  dark: boolean;
-  onToggleTheme: () => void;
+  year: number;
+  years: number[];
+  onYearChange: (y: number) => void;
+  backendOnline: boolean;
+  onOpenPalette: () => void;
   onOpenShortcuts: () => void;
   isMobileOpen: boolean;
+  onOpenMobile: () => void;
   onCloseMobile: () => void;
+}
+
+function LiveIstClock() {
+  const [time, setTime] = useState(() =>
+    new Date().toLocaleTimeString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }),
+  );
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setTime(
+        new Date().toLocaleTimeString('en-IN', {
+          timeZone: 'Asia/Kolkata',
+          hour12: false,
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        }),
+      );
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  return (
+    <span className="fl-clock-chip" aria-hidden="true" title="Indian Standard Time (IST)">
+      {time} IST
+    </span>
+  );
 }
 
 export function Sidebar({
   currentRoute,
   onNavigate,
   selectedState,
-  dark,
-  onToggleTheme,
+  year,
+  years,
+  onYearChange,
+  backendOnline,
+  onOpenPalette,
   onOpenShortcuts,
   isMobileOpen,
+  onOpenMobile,
   onCloseMobile,
-}: SidebarProps) {
-  const [collapsed, setCollapsed] = useState(() => {
-    try {
-      return localStorage.getItem('icip_sidebar_collapsed') === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  const toggleCollapsed = () => {
-    setCollapsed((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem('icip_sidebar_collapsed', String(next));
-      } catch {
-        /* ignore */
-      }
-      return next;
-    });
-  };
-
+}: TopNavProps) {
   return (
     <>
-      {/* Mobile Backdrop */}
-      <AnimatePresence>
-        {isMobileOpen && (
-          <motion.div
-            className="sidebar-mobile-backdrop"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={onCloseMobile}
-            aria-hidden="true"
-          />
-        )}
-      </AnimatePresence>
-
-      <aside
-        className={`vertical-left-sidebar left-vertical-sidebar ${collapsed ? 'collapsed' : ''} ${
-          isMobileOpen ? 'mobile-open' : ''
-        }`}
-        aria-label="Primary Platform Navigation"
-      >
-        {/* Brand Header */}
-        <div className="sidebar-brand-area">
+      <header className="fl-header">
+        <nav className="fl-nav" aria-label="Primary Platform Navigation">
+          {/* Brand Logo */}
           <button
-            className="sidebar-brand-btn"
+            type="button"
+            className="fl-logo"
             onClick={() => {
-              onNavigate('overview', '/app');
+              onNavigate('home', '/');
               onCloseMobile();
             }}
-            title="Open overview"
+            title="FraudLens — Big Data Fraud Detection"
           >
-            <div className="sidebar-crest-mark" aria-hidden="true">
-              <IndiaPrismMark size={20} />
-            </div>
-            {!collapsed && (
-              <div className="sidebar-brand-text">
-                <span className="sidebar-brand-title">INDIA CYBER CRIME</span>
-                <span className="sidebar-brand-subtitle">STATEWISE DATA · 2020–2024</span>
+            <span className="logo-icon">
+              <FraudLensMark size={22} />
+            </span>
+            <span className="logo-text-group">
+              <span className="logo-text">FraudLens</span>
+              <span className="logo-sub">SPARK SQL</span>
+            </span>
+          </button>
+
+          {/* Desktop Horizontal Navigation (Video 1 style) */}
+          <div className="fl-nav-links" role="menubar">
+            {NAV_ITEMS.map((item) => {
+              const isActive = currentRoute === item.id;
+              return (
+                <button
+                  type="button"
+                  key={item.id}
+                  className={`fl-nav-link ${isActive ? 'active' : ''}`}
+                  onClick={() => {
+                    onNavigate(item.id, item.path);
+                    onCloseMobile();
+                  }}
+                  aria-current={isActive ? 'page' : undefined}
+                  title={
+                    item.id === 'state' && selectedState
+                      ? `${item.description} (${selectedState})`
+                      : item.description
+                  }
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Right Utility Controls */}
+          <div className="fl-nav-utilities">
+            {/* Compact Year Switcher */}
+            {currentRoute !== 'studio' && currentRoute !== 'methodology' && (
+              <div className="fl-year-pills" role="group" aria-label="Reporting year">
+                {years.map((y) => (
+                  <button
+                    type="button"
+                    key={y}
+                    className={`fl-year-pill ${year === y ? 'active' : ''}`}
+                    onClick={() => onYearChange(y)}
+                    aria-pressed={year === y}
+                  >
+                    {y}
+                  </button>
+                ))}
               </div>
             )}
-          </button>
 
-          {/* Mobile close button */}
-          <button
-            className="sidebar-mobile-close-btn"
-            onClick={onCloseMobile}
-            aria-label="Close navigation drawer"
-          >
-            <X size={18} />
-          </button>
-        </div>
+            <LiveIstClock />
 
-        {/* Middle: 7 Items in exact order */}
-        <nav className="sidebar-nav-list" aria-label="Sections">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const isActive = currentRoute === item.id;
-            const isStateDossier = item.id === 'state';
-
-            return (
-              <button
-                key={item.id}
-                className={`sidebar-nav-item ${isActive ? 'active' : ''}`}
-                onClick={() => {
-                  onNavigate(item.id, item.path);
-                  onCloseMobile();
-                }}
-                aria-current={isActive ? 'page' : undefined}
-                title={
-                  collapsed
-                    ? `${item.label} (${item.shortcut})`
-                    : `${item.label} · Press '${item.shortcut}'`
-                }
-              >
-                {isActive && (
-                  <motion.div
-                    className="sidebar-active-indicator"
-                    layoutId="activeSidebarIndicator"
-                    transition={{ type: 'spring', stiffness: 480, damping: 36 }}
-                    aria-hidden="true"
-                  />
-                )}
-
-                <div className="sidebar-item-icon-wrap" aria-hidden="true">
-                  <Icon size={17} strokeWidth={isActive ? 2.3 : 1.8} />
-                </div>
-
-                {!collapsed && (
-                  <div className="sidebar-item-label-group">
-                    <span className="sidebar-item-label">{item.label}</span>
-                    {isStateDossier && (
-                      <span
-                        className="sidebar-item-secondary-chip"
-                        title={selectedState ? `Active: ${selectedState}` : 'No state selected'}
-                      >
-                        {selectedState || 'Select a state'}
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {!collapsed && (
-                  <kbd className="sidebar-item-shortcut" aria-hidden="true">
-                    {item.shortcut}
-                  </kbd>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {/* Footer Area: Health, Theme, Help, Collapse */}
-        <div className="sidebar-footer-area">
-          <div className="sidebar-actions-row">
-            {/* Theme Toggle */}
-            <button
-              className="sidebar-action-btn"
-              onClick={onToggleTheme}
-              title={`Switch to ${dark ? 'light' : 'dark'} mode (T)`}
-              aria-label="Toggle color theme"
+            <span
+              className={`fl-engine-pill ${backendOnline ? 'online' : 'offline'}`}
+              title={
+                backendOnline
+                  ? 'Apache Spark SQL backend connected'
+                  : 'Waiting for Apache Spark SQL backend on :8000'
+              }
             >
-              {dark ? <Sun size={15} /> : <Moon size={15} />}
+              <span className="fl-engine-dot" aria-hidden="true" />
+              <span>{backendOnline ? 'SPARK LIVE' : 'CONNECTING'}</span>
+            </span>
+
+            <button
+              type="button"
+              className="fl-icon-btn"
+              onClick={onOpenPalette}
+              title="Command palette (Ctrl+K / ⌘K)"
+              aria-label="Open command palette"
+            >
+              <Search size={14} />
+              <span className="fl-kbd-hint">⌘K</span>
             </button>
 
-            {/* Help / Shortcuts */}
             <button
-              className="sidebar-action-btn"
+              type="button"
+              className="fl-icon-btn fl-help-btn"
               onClick={onOpenShortcuts}
               title="Keyboard shortcuts (?)"
               aria-label="Keyboard shortcuts"
@@ -286,18 +297,72 @@ export function Sidebar({
               <HelpCircle size={15} />
             </button>
 
-            {/* Desktop Collapse Toggle */}
             <button
-              className="sidebar-action-btn collapse-toggle-btn"
-              onClick={toggleCollapsed}
-              title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-              aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+              type="button"
+              className="fl-mobile-toggle"
+              onClick={isMobileOpen ? onCloseMobile : onOpenMobile}
+              aria-label={isMobileOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={isMobileOpen}
             >
-              {collapsed ? <ChevronRight size={15} /> : <ChevronLeft size={15} />}
+              {isMobileOpen ? <X size={20} /> : <Menu size={20} />}
             </button>
           </div>
+        </nav>
+      </header>
+
+      {/* Mobile Drawer Navigation */}
+      {isMobileOpen && (
+        <div className="fl-mobile-drawer" role="dialog" aria-label="Mobile navigation">
+          <div className="fl-mobile-drawer-inner">
+            <div className="fl-mobile-year-row">
+              <span className="fl-mobile-label">REPORTING CYCLE</span>
+              <div className="fl-mobile-years">
+                {years.map((y) => (
+                  <button
+                    type="button"
+                    key={y}
+                    className={`fl-year-pill ${year === y ? 'active' : ''}`}
+                    onClick={() => onYearChange(y)}
+                  >
+                    {y}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="fl-mobile-nav-list">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const isActive = currentRoute === item.id;
+                return (
+                  <button
+                    type="button"
+                    key={item.id}
+                    className={`fl-mobile-nav-item ${isActive ? 'active' : ''}`}
+                    onClick={() => {
+                      onNavigate(item.id, item.path);
+                      onCloseMobile();
+                    }}
+                  >
+                    <Icon size={16} />
+                    <div className="fl-mobile-nav-text">
+                      <strong>{item.label}</strong>
+                      <span>
+                        {item.id === 'state' && selectedState ? selectedState : item.description}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="fl-mobile-status">
+              <Activity size={14} />
+              <span>{backendOnline ? 'Apache Spark SQL Connected' : 'Backend Reconnecting…'}</span>
+            </div>
+          </div>
         </div>
-      </aside>
+      )}
     </>
   );
 }

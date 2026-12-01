@@ -1,97 +1,110 @@
-// The 3D India Scene: Technical cartographic lighting, selectable state meshes,
-// high-precision hover tooltips, concentric cartographic ground rings,
-// 3D selected jurisdiction beacon, and adaptive labels.
+// The 3D India Scene: Balanced studio lighting, selectable unit-extruded state meshes
+// with clean perimeter outlines, mode-aware encodings (Prism, Column, Bubble, Bar Matrix, Flat),
+// optional city-hub pins for transaction anomalies, drag-safe picking, and informative tooltips.
 
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { Html } from '@react-three/drei';
-import { useFrame, useThree } from '@react-three/fiber';
-import type { ProjectedFeature } from '../lib/geo';
+import { useThree } from '@react-three/fiber';
+import { project, type ProjectedFeature } from '../lib/geo';
 import { toScene, type Frame } from './geometry';
-import { StateMesh } from './StateMesh';
+import { divergingRampColor, rampColor, StateMesh } from './StateMesh';
 import { CameraRig } from './CameraRig';
+import { useMotionReduced } from '../motion-preferences';
+import { BASEPLATE_DEPTH, type RenderMode3D } from './useMapData';
+
+export interface CityMarker {
+  name: string;
+  lon: number;
+  lat: number;
+  value: number;
+  subtitle: string;
+}
 
 export interface MapSceneProps {
   ordered: ProjectedFeature[];
   frame: Frame;
   geometries: Map<string, THREE.ExtrudeGeometry>;
-  depths?: Map<string, number>;
-  /** 0..1 intensity per jurisdiction for the selected year. */
+  perimeters: Map<string, THREE.BufferGeometry>;
+  depths: Map<string, number>;
+  metricHeights: Map<string, number>;
   intensity: Map<string, number>;
-  /** Registered cases per jurisdiction (for the tooltip). */
+  signedIntensity?: Map<string, number>;
+  colorScale?: 'sequential' | 'diverging';
   cases: Map<string, number>;
   selected: string | null;
+  compareTarget?: string | null;
   hovered: string | null;
-  /** Reporting year shown in the hover tooltip. */
   year: number;
   onHover: (name: string | null) => void;
   onSelect: (name: string) => void;
   dark: boolean;
+  compact?: boolean;
   showBorders?: boolean;
   showLabels?: boolean;
-  renderMode?: 'prism' | 'column' | 'bubble' | 'bar_matrix' | 'relief' | 'choropleth';
+  renderMode?: RenderMode3D;
   metricName?: string;
+  valueFormatter?: (v: number) => string;
+  cityMarkers?: CityMarker[];
+  motionReduced?: boolean;
 }
 
-/** Ground plane with subtle cartographic concentric rings. */
-function GroundRings({ dark }: { dark: boolean }) {
-  const ringColor = dark ? '#223244' : '#d2c8b8';
-  return (
-    <group position={[0, -0.006, 0]}>
-      {/* Shadow Catcher Plane */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-        <planeGeometry args={[44, 44]} />
-        <shadowMaterial opacity={dark ? 0.48 : 0.22} color={dark ? '#000000' : '#1a2228'} />
-      </mesh>
+function getEffectiveElevation(
+  name: string,
+  renderMode: RenderMode3D,
+  depths: Map<string, number> | undefined,
+  metricHeights: Map<string, number> | undefined,
+  cases: Map<string, number>,
+  maxAbs: number,
+): number {
+  const polyDepth = depths?.get(name) ?? BASEPLATE_DEPTH;
+  const metricD = metricHeights?.get(name) ?? polyDepth;
+  if (renderMode === 'column') {
+    return polyDepth + Math.max(0.14, metricD * 2.8);
+  }
+  if (renderMode === 'bar_matrix') {
+    return polyDepth + Math.max(0.14, metricD * 3.0);
+  }
+  if (renderMode === 'bubble') {
+    const val = Math.abs(cases.get(name) ?? 0);
+    const radius = 0.08 + Math.sqrt(val / Math.max(1, maxAbs)) * 0.32;
+    return polyDepth + 0.08 + radius * 2;
+  }
+  return polyDepth;
+}
 
-      {/* Concentric Cartographic Range Rings */}
-      {[4, 7.5, 11].map((r, idx) => (
-        <mesh key={idx} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.001, 0]}>
-          <ringGeometry args={[r - 0.015, r, 64]} />
-          <meshBasicMaterial color={ringColor} transparent opacity={dark ? 0.22 : 0.35} />
-        </mesh>
-      ))}
-    </group>
+function GroundShadowPlane({ dark }: { dark: boolean }) {
+  return (
+    <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.008, 0]} receiveShadow>
+      <planeGeometry args={[48, 48]} />
+      <shadowMaterial opacity={dark ? 0.42 : 0.2} color="#020617" />
+    </mesh>
   );
 }
 
-/** 3D Animated Beacon reticle hovering above the centroid of the selected state. */
-function SelectionBeacon({
+/** Static architectural pin highlighting selected/compared jurisdictions (no spinning neon ring). */
+function JurisdictionPin({
   feature,
   frame,
-  depth = 0.5,
+  elevation,
+  accentColor = '#38BDF8',
 }: {
   feature: ProjectedFeature;
   frame: Frame;
-  depth?: number;
+  elevation: number;
+  accentColor?: string;
 }) {
-  const groupRef = useRef<THREE.Group>(null);
   const [x, z] = toScene(feature.centroid[0], feature.centroid[1], frame);
-  const beaconY = depth + 0.38;
-
-  useFrame((state) => {
-    if (!groupRef.current) return;
-    const t = state.clock.getElapsedTime();
-    groupRef.current.position.y = beaconY + Math.sin(t * 2.5) * 0.04;
-    groupRef.current.rotation.y = t * 0.8;
-  });
-
+  const stemHeight = 0.24;
   return (
-    <group position={[x, beaconY, z]} ref={groupRef}>
-      {/* Outer Rotating Reticle Ring */}
-      <mesh rotation={[-Math.PI / 2, 0, 0]}>
-        <ringGeometry args={[0.22, 0.26, 32]} />
-        <meshBasicMaterial color="#f59e0b" transparent opacity={0.85} side={THREE.DoubleSide} />
+    <group position={[x, elevation, z]}>
+      <mesh position={[0, stemHeight / 2, 0]}>
+        <cylinderGeometry args={[0.006, 0.006, stemHeight, 8]} />
+        <meshBasicMaterial color={accentColor} />
       </mesh>
-      {/* Inner Glowing Center Point */}
-      <mesh position={[0, 0, 0]}>
-        <sphereGeometry args={[0.06, 16, 16]} />
-        <meshBasicMaterial color="#fef3c7" />
-      </mesh>
-      {/* Vertical Targeting Ray */}
-      <mesh position={[0, -0.22, 0]}>
-        <cylinderGeometry args={[0.008, 0.008, 0.44, 8]} />
-        <meshBasicMaterial color="#f59e0b" transparent opacity={0.65} />
+      <mesh position={[0, stemHeight, 0]}>
+        <sphereGeometry args={[0.042, 16, 16]} />
+        <meshBasicMaterial color={accentColor} />
       </mesh>
     </group>
   );
@@ -100,28 +113,42 @@ function SelectionBeacon({
 function StateLabels({
   ordered,
   frame,
+  renderMode,
   depths,
+  metricHeights,
+  cases,
+  maxAbs,
   intensity,
   selected,
+  compareTarget,
   hovered,
+  compact,
 }: {
   ordered: ProjectedFeature[];
   frame: Frame;
+  renderMode: RenderMode3D;
   depths?: Map<string, number>;
+  metricHeights?: Map<string, number>;
+  cases: Map<string, number>;
+  maxAbs: number;
   intensity: Map<string, number>;
   selected: string | null;
+  compareTarget?: string | null;
   hovered: string | null;
+  compact: boolean;
 }) {
   const labels = useMemo(() => {
     const forced = new Set<string>();
     if (selected) forced.add(selected);
+    if (compareTarget) forced.add(compareTarget);
     if (hovered) forced.add(hovered);
+    const limit = compact ? 2 : 6;
     const rest = ordered
-      .filter((f) => !forced.has(f.name))
+      .filter((f) => !forced.has(f.name) && cases.has(f.name))
       .sort((a, b) => (intensity.get(b.name) ?? 0) - (intensity.get(a.name) ?? 0))
-      .slice(0, 8);
+      .slice(0, limit);
     return [...forced, ...rest.map((f) => f.name)];
-  }, [ordered, intensity, selected, hovered]);
+  }, [ordered, intensity, selected, compareTarget, hovered, compact, cases]);
 
   const byName = useMemo(() => new Map(ordered.map((f) => [f.name, f])), [ordered]);
 
@@ -131,8 +158,12 @@ function StateLabels({
         const f = byName.get(name);
         if (!f) return null;
         const [x, z] = toScene(f.centroid[0], f.centroid[1], frame);
-        const active = name === selected || name === hovered;
-        const elevation = (depths?.get(name) ?? 0.35) + 0.16;
+        const isSel = name === selected;
+        const isComp = name === compareTarget;
+        const isHov = name === hovered;
+        const active = isSel || isComp || isHov;
+        const elevation =
+          getEffectiveElevation(name, renderMode, depths, metricHeights, cases, maxAbs) + 0.14;
         return (
           <Html
             key={name}
@@ -143,21 +174,22 @@ function StateLabels({
           >
             <div
               style={{
-                fontFamily: 'var(--font-sans, "DM Sans", sans-serif)',
-                fontWeight: active ? 700 : 500,
-                fontSize: active ? '11px' : '9.5px',
-                letterSpacing: '0.03em',
-                color: active ? '#f59e0b' : 'rgba(235, 240, 245, 0.78)',
-                background: active ? 'rgba(15, 23, 42, 0.92)' : 'rgba(15, 23, 42, 0.68)',
-                border: active ? '1px solid rgba(245, 158, 11, 0.6)' : '1px solid rgba(255, 255, 255, 0.08)',
-                padding: active ? '2px 7px' : '1px 5px',
+                fontFamily: 'var(--font-sans, sans-serif)',
+                fontWeight: active ? 600 : 500,
+                fontSize: compact ? '10.5px' : '11.5px',
+                letterSpacing: '0.01em',
+                color: isSel ? '#F8FAFC' : isComp ? '#FDE68A' : 'rgba(226, 232, 240, 0.9)',
+                background: active ? 'rgba(15, 23, 42, 0.94)' : 'rgba(15, 23, 42, 0.78)',
+                border: isSel
+                  ? '1px solid #38BDF8'
+                  : isComp
+                    ? '1px solid #F59E0B'
+                    : '1px solid rgba(148, 163, 184, 0.24)',
+                padding: active ? '2px 8px' : '1px 6px',
                 borderRadius: '4px',
-                textShadow: '0 1px 2px rgba(0,0,0,0.9)',
                 whiteSpace: 'nowrap',
-                transform: 'translateY(-6px)',
-                backdropFilter: 'blur(4px)',
-                boxShadow: active ? '0 2px 10px rgba(245, 158, 11, 0.25)' : 'none',
-                transition: 'all 0.15s ease',
+                transform: 'translateY(-4px)',
+                boxShadow: '0 2px 8px rgba(0, 0, 0, 0.45)',
               }}
             >
               {name}
@@ -174,92 +206,82 @@ function HoverTooltip({
   cases,
   frame,
   year,
-  metricName = 'REGISTERED FIRs',
-  depth = 0.4,
+  metricName = 'Registered cases',
+  valueFormatter,
+  elevation = 0.4,
 }: {
   feature: ProjectedFeature;
   cases: Map<string, number>;
   frame: Frame;
   year: number;
   metricName?: string;
-  depth?: number;
+  valueFormatter?: (v: number) => string;
+  elevation?: number;
 }) {
   const [x, z] = toScene(feature.centroid[0], feature.centroid[1], frame);
-  const count = cases.get(feature.name) ?? 0;
+  const hasValue = cases.has(feature.name);
+  const val = cases.get(feature.name) ?? 0;
 
-  const totalNational = useMemo(() => {
-    let sum = 0;
-    for (const v of cases.values()) sum += v;
-    return sum;
-  }, [cases]);
-
-  const share = totalNational > 0 ? ((count / totalNational) * 100).toFixed(1) : '0';
+  const formattedVal = !hasValue
+    ? 'No telemetry'
+    : valueFormatter
+      ? valueFormatter(val)
+      : val.toLocaleString('en-IN');
 
   return (
     <Html
-      position={[x, depth + 0.32, z]}
+      position={[x, elevation + 0.34, z]}
       center
-      zIndexRange={[40, 0]}
+      zIndexRange={[45, 0]}
       style={{ pointerEvents: 'none', userSelect: 'none' }}
     >
       <div
         style={{
-          background: 'rgba(12, 17, 24, 0.96)',
-          border: '1px solid rgba(245, 158, 11, 0.45)',
+          background: 'rgba(15, 23, 42, 0.97)',
+          border: '1px solid rgba(148, 163, 184, 0.35)',
           borderRadius: 8,
-          padding: '10px 14px',
-          minWidth: 180,
-          boxShadow: '0 12px 32px rgba(0, 0, 0, 0.6), 0 2px 6px rgba(245, 158, 11, 0.15)',
-          backdropFilter: 'blur(10px)',
+          padding: '9px 13px',
+          minWidth: 185,
+          boxShadow: '0 10px 28px rgba(0, 0, 0, 0.55)',
           pointerEvents: 'none',
-          transform: 'translateY(-14px)',
+          transform: 'translateY(-12px)',
         }}
       >
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-          <span
-            style={{
-              fontFamily: 'var(--font-sans, "DM Sans", sans-serif)',
-              fontWeight: 700,
-              fontSize: '13px',
-              color: '#f8fafc',
-            }}
-          >
+          <span style={{ fontWeight: 700, fontSize: '13px', color: '#F8FAFC' }}>
             {feature.name}
           </span>
           <span
             style={{
-              fontFamily: 'var(--font-mono, "DM Mono", monospace)',
+              fontFamily: 'var(--font-mono, monospace)',
               fontWeight: 600,
               fontSize: '9px',
-              color: '#d97706',
-              background: 'rgba(217, 119, 6, 0.15)',
+              color: '#93C5FD',
+              background: 'rgba(56, 189, 248, 0.14)',
               padding: '2px 5px',
               borderRadius: '3px',
-              letterSpacing: '0.04em',
             }}
           >
-            {feature.category === 'Union Territory' ? 'UT' : 'STATE'}
+            {feature.code} · {feature.category === 'Union Territory' ? 'UT' : 'STATE'}
           </span>
         </div>
 
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, marginTop: 6 }}>
           <span
             style={{
-              fontFamily: 'var(--font-heading, "Manrope", sans-serif)',
-              fontWeight: 800,
-              fontSize: '20px',
-              letterSpacing: '-0.03em',
-              color: '#fbbf24',
+              fontFamily: 'var(--font-mono, monospace)',
+              fontWeight: 700,
+              fontSize: '18px',
+              color: hasValue ? '#38BDF8' : '#94A3B8',
             }}
           >
-            {count.toLocaleString('en-IN')}
+            {formattedVal}
           </span>
           <span
             style={{
-              fontFamily: 'var(--font-mono, "DM Mono", monospace)',
+              fontFamily: 'var(--font-mono, monospace)',
               fontSize: '9.5px',
-              color: '#94a3b8',
-              letterSpacing: '0.06em',
+              color: '#94A3B8',
               textTransform: 'uppercase',
             }}
           >
@@ -269,19 +291,14 @@ function HoverTooltip({
 
         <div
           style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
             marginTop: 6,
-            paddingTop: 6,
+            paddingTop: 5,
             borderTop: '1px solid rgba(255, 255, 255, 0.08)',
             fontSize: '10px',
-            fontFamily: 'var(--font-mono, "DM Mono", monospace)',
-            color: '#94a3b8',
+            color: '#94A3B8',
           }}
         >
-          <span>Share: <strong style={{ color: '#e2e8f0' }}>{share}%</strong> of India</span>
-          <span style={{ color: '#38bdf8', fontSize: '9px' }}>Click to open dossier ↗</span>
+          Click to inspect {feature.name}
         </div>
       </div>
     </Html>
@@ -293,10 +310,12 @@ function AdaptiveCameraFov() {
 
   useEffect(() => {
     if (!(camera instanceof THREE.PerspectiveCamera) || size.width === 0 || size.height === 0) return;
-    const horizontalFov = THREE.MathUtils.degToRad(50);
+    const horizontalFov = THREE.MathUtils.degToRad(48);
     const aspect = size.width / size.height;
     const verticalFov = 2 * Math.atan(Math.tan(horizontalFov / 2) / aspect);
-    camera.fov = THREE.MathUtils.radToDeg(Math.max(THREE.MathUtils.degToRad(40), Math.min(1.45, verticalFov)));
+    camera.fov = THREE.MathUtils.radToDeg(
+      Math.max(THREE.MathUtils.degToRad(36), Math.min(1.4, verticalFov)),
+    );
     camera.updateProjectionMatrix();
   }, [camera, size.width, size.height]);
 
@@ -307,33 +326,68 @@ export function MapScene({
   ordered,
   frame,
   geometries,
+  perimeters,
   depths,
+  metricHeights,
   intensity,
+  signedIntensity,
+  colorScale = 'sequential',
   cases,
   selected,
+  compareTarget = null,
   hovered,
   year,
   onHover,
   onSelect,
   dark,
+  compact = false,
   showBorders = true,
   showLabels = true,
   renderMode = 'prism',
-  metricName = 'REGISTERED FIRs',
+  metricName = 'Registered cases',
+  valueFormatter,
+  cityMarkers = [],
+  motionReduced = false,
 }: MapSceneProps) {
+  const reduce = useMotionReduced() || motionReduced;
   const hoveredFeature = hovered ? ordered.find((f) => f.name === hovered) ?? null : null;
   const selectedFeature = selected ? ordered.find((f) => f.name === selected) ?? null : null;
+  const compareFeature = compareTarget
+    ? ordered.find((f) => f.name === compareTarget) ?? null
+    : null;
+  const latitudes = ordered.map((feature) => feature.centroid[1]);
+  const minLatitude = latitudes.length ? Math.min(...latitudes) : 0;
+  const maxLatitude = latitudes.length ? Math.max(...latitudes) : 1;
+  const latitudeRange = maxLatitude - minLatitude || 1;
+  const maxAbs = useMemo(
+    () => Math.max(...Array.from(cases.values()).map((v) => Math.abs(v)), 1),
+    [cases],
+  );
+
+  const primitiveColor = (name: string) => {
+    if (!cases.has(name)) return '#334155';
+    const base =
+      colorScale === 'diverging'
+        ? divergingRampColor(signedIntensity?.get(name) ?? 0)
+        : rampColor(intensity.get(name) ?? 0);
+    if (selected === name) base.lerp(new THREE.Color('#38BDF8'), 0.45);
+    else if (compareTarget === name) base.lerp(new THREE.Color('#F59E0B'), 0.45);
+    else if (hovered === name) base.lerp(new THREE.Color('#E2E8F0'), 0.25);
+    return `#${base.getHexString()}`;
+  };
 
   return (
     <>
       <AdaptiveCameraFov />
       <CameraRig />
 
-      {/* Balanced Precision Lighting */}
-      <ambientLight intensity={dark ? 0.6 : 0.8} />
+      {/* Balanced neutral studio lighting for legible architectural terrain relief */}
+      <ambientLight intensity={dark ? 0.58 : 0.78} />
+      <hemisphereLight args={['#E0F2FE', '#0F172A', 0.52]} />
       <directionalLight
-        position={[8, 14, 8]}
-        intensity={dark ? 1.45 : 1.6}
+        position={[9, 15, 8]}
+        intensity={dark ? 1.35 : 1.5}
+        color="#FFFDF7"
         castShadow
         shadow-mapSize={[2048, 2048]}
         shadow-camera-left={-14}
@@ -343,149 +397,217 @@ export function MapScene({
         shadow-camera-far={45}
         shadow-bias={-0.0003}
       />
-      <directionalLight position={[-8, 6, -6]} intensity={dark ? 0.35 : 0.4} color="#94a3b8" />
-      <directionalLight position={[0, -5, 10]} intensity={dark ? 0.2 : 0.25} color="#e08244" />
+      <directionalLight position={[-9, 7, -7]} intensity={0.42} color="#CBD5E1" />
 
-      <GroundRings dark={dark} />
+      <GroundShadowPlane dark={dark} />
 
       {ordered.map((f) => {
         const geom = geometries.get(f.name);
-        if (!geom) return null;
+        const perim = perimeters.get(f.name);
+        if (!geom || !perim) return null;
+        const depth = depths.get(f.name) ?? BASEPLATE_DEPTH;
+        const hasVal = cases.has(f.name);
+        const val = cases.get(f.name) ?? 0;
         return (
           <StateMesh
             key={f.name}
             name={f.name}
             geometry={geom}
+            perimeterGeometry={perim}
+            targetDepth={depth}
             intensity={intensity.get(f.name) ?? 0}
+            signedIntensity={signedIntensity?.get(f.name) ?? 0}
+            colorScale={colorScale}
+            noDataOrZero={!hasVal || (colorScale === 'sequential' && val === 0)}
             isSelected={selected === f.name}
+            isCompareTarget={compareTarget === f.name}
             isHovered={hovered === f.name}
             showBorders={showBorders}
+            introDelay={reduce ? 0 : ((maxLatitude - f.centroid[1]) / latitudeRange) * 0.45}
             onHover={onHover}
             onSelect={onSelect}
           />
         );
       })}
 
-      {/* 3D Column Mode: Vertical Cylindrical Pillars at Centroids */}
+      {/* 3D Column Mode: Cylindrical Pillars over Flat Baseplate */}
       {renderMode === 'column' &&
         ordered.map((f) => {
+          if (!cases.has(f.name)) return null;
           const [x, z] = toScene(f.centroid[0], f.centroid[1], frame);
-          const d = depths?.get(f.name) ?? 0.1;
-          const colHeight = Math.max(0.1, d * 3.2);
-          const isSel = selected === f.name;
-          const isHov = hovered === f.name;
+          const d = metricHeights.get(f.name) ?? 0.1;
+          const colHeight = Math.max(0.14, d * 2.8);
           return (
             <mesh
               key={`col-${f.name}`}
-              position={[x, colHeight / 2, z]}
+              position={[x, BASEPLATE_DEPTH + colHeight / 2, z]}
               castShadow
               onClick={(e) => {
                 e.stopPropagation();
+                if (e.delta > 5) return;
                 onSelect(f.name);
               }}
               onPointerOver={(e) => {
                 e.stopPropagation();
+                document.body.style.cursor = 'pointer';
                 onHover(f.name);
               }}
               onPointerOut={(e) => {
                 e.stopPropagation();
+                document.body.style.cursor = '';
                 onHover(null);
               }}
             >
-              <cylinderGeometry args={[0.08, 0.08, colHeight, 16]} />
+              <cylinderGeometry args={[0.075, 0.075, colHeight, 16]} />
               <meshStandardMaterial
-                color={isSel ? '#fbbf24' : isHov ? '#f59e0b' : '#e07a38'}
-                emissive={isSel ? '#d97706' : isHov ? '#b45309' : '#000000'}
-                roughness={0.25}
-                metalness={0.6}
+                color={primitiveColor(f.name)}
+                roughness={0.38}
+                metalness={0.22}
               />
             </mesh>
           );
         })}
 
-      {/* 3D Bubble Cluster Mode: Floating Glowing Spheres at Centroids */}
+      {/* 3D Bubble Mode: Volume-Encoded Spheres over Flat Baseplate */}
       {renderMode === 'bubble' &&
         ordered.map((f) => {
+          if (!cases.has(f.name)) return null;
           const [x, z] = toScene(f.centroid[0], f.centroid[1], frame);
-          const count = cases.get(f.name) ?? 0;
-          const maxCases = Math.max(...Array.from(cases.values()), 1);
-          const radius = 0.08 + Math.sqrt(count / maxCases) * 0.35;
-          const isSel = selected === f.name;
-          const isHov = hovered === f.name;
+          const count = Math.abs(cases.get(f.name) ?? 0);
+          const radius = 0.08 + Math.sqrt(count / maxAbs) * 0.32;
           return (
             <mesh
               key={`bubble-${f.name}`}
-              position={[x, radius + 0.12, z]}
+              position={[x, BASEPLATE_DEPTH + radius + 0.08, z]}
               castShadow
               onClick={(e) => {
                 e.stopPropagation();
+                if (e.delta > 5) return;
                 onSelect(f.name);
               }}
               onPointerOver={(e) => {
                 e.stopPropagation();
+                document.body.style.cursor = 'pointer';
                 onHover(f.name);
               }}
               onPointerOut={(e) => {
                 e.stopPropagation();
+                document.body.style.cursor = '';
                 onHover(null);
               }}
             >
               <sphereGeometry args={[radius, 24, 24]} />
               <meshStandardMaterial
-                color={isSel ? '#fbbf24' : isHov ? '#f59e0b' : '#e07a38'}
-                emissive={isSel ? '#d97706' : '#c25e20'}
-                emissiveIntensity={isSel ? 0.6 : 0.25}
-                roughness={0.15}
-                metalness={0.4}
+                color={primitiveColor(f.name)}
+                roughness={0.32}
+                metalness={0.18}
                 transparent
-                opacity={0.88}
+                opacity={0.92}
               />
             </mesh>
           );
         })}
 
-      {/* 3D Bar Matrix Mode: Precision Rectangular Towers at Centroids */}
+      {/* 3D Bar Matrix Mode: Precision Rectangular Towers over Flat Baseplate */}
       {renderMode === 'bar_matrix' &&
         ordered.map((f) => {
+          if (!cases.has(f.name)) return null;
           const [x, z] = toScene(f.centroid[0], f.centroid[1], frame);
-          const d = depths?.get(f.name) ?? 0.1;
-          const barHeight = Math.max(0.12, d * 3.4);
-          const isSel = selected === f.name;
-          const isHov = hovered === f.name;
+          const d = metricHeights.get(f.name) ?? 0.1;
+          const barHeight = Math.max(0.14, d * 3.0);
           return (
             <mesh
               key={`bar-${f.name}`}
-              position={[x, barHeight / 2, z]}
+              position={[x, BASEPLATE_DEPTH + barHeight / 2, z]}
               castShadow
               onClick={(e) => {
                 e.stopPropagation();
+                if (e.delta > 5) return;
                 onSelect(f.name);
               }}
               onPointerOver={(e) => {
                 e.stopPropagation();
+                document.body.style.cursor = 'pointer';
                 onHover(f.name);
               }}
               onPointerOut={(e) => {
                 e.stopPropagation();
+                document.body.style.cursor = '';
                 onHover(null);
               }}
             >
-              <boxGeometry args={[0.12, barHeight, 0.12]} />
+              <boxGeometry args={[0.13, barHeight, 0.13]} />
               <meshStandardMaterial
-                color={isSel ? '#fbbf24' : isHov ? '#f59e0b' : '#d97706'}
-                roughness={0.3}
-                metalness={0.5}
+                color={primitiveColor(f.name)}
+                roughness={0.38}
+                metalness={0.2}
               />
             </mesh>
           );
         })}
 
-      {/* 3D Reticle on Selected State */}
+      {/* City-Hub Markers (used e.g. in Suspicious Transaction Anomalies mode) */}
+      {cityMarkers.map((cm) => {
+        const [px, py] = project(cm.lon, cm.lat);
+        const [x, z] = toScene(px, py, frame);
+        const baseElev = depths.get('Karnataka') ?? BASEPLATE_DEPTH;
+        const h = Math.max(0.18, Math.min(0.95, 0.15 + cm.value * 0.08));
+        return (
+          <group key={cm.name} position={[x, baseElev, z]}>
+            <mesh position={[0, h / 2, 0]} castShadow>
+              <cylinderGeometry args={[0.032, 0.045, h, 14]} />
+              <meshStandardMaterial color="#F59E0B" roughness={0.35} metalness={0.2} />
+            </mesh>
+            <Html position={[0, h + 0.14, 0]} center zIndexRange={[30, 0]} style={{ pointerEvents: 'none' }}>
+              <div
+                style={{
+                  background: 'rgba(15, 23, 42, 0.92)',
+                  border: '1px solid #F59E0B',
+                  color: '#FEF3C7',
+                  fontSize: '10px',
+                  fontFamily: 'var(--font-mono, monospace)',
+                  padding: '2px 6px',
+                  borderRadius: 4,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {cm.name}: {cm.value}
+              </div>
+            </Html>
+          </group>
+        );
+      })}
+
+      {/* Clean Architectural Selection Pin */}
       {selectedFeature && (
-        <SelectionBeacon
+        <JurisdictionPin
           feature={selectedFeature}
           frame={frame}
-          depth={depths?.get(selectedFeature.name)}
+          elevation={getEffectiveElevation(
+            selectedFeature.name,
+            renderMode,
+            depths,
+            metricHeights,
+            cases,
+            maxAbs,
+          )}
+          accentColor="#38BDF8"
+        />
+      )}
+
+      {compareFeature && (
+        <JurisdictionPin
+          feature={compareFeature}
+          frame={frame}
+          elevation={getEffectiveElevation(
+            compareFeature.name,
+            renderMode,
+            depths,
+            metricHeights,
+            cases,
+            maxAbs,
+          )}
+          accentColor="#F59E0B"
         />
       )}
 
@@ -493,10 +615,16 @@ export function MapScene({
         <StateLabels
           ordered={ordered}
           frame={frame}
+          renderMode={renderMode}
           depths={depths}
+          metricHeights={metricHeights}
+          cases={cases}
+          maxAbs={maxAbs}
           intensity={intensity}
           selected={selected}
+          compareTarget={compareTarget}
           hovered={hovered}
+          compact={compact}
         />
       )}
 
@@ -507,7 +635,15 @@ export function MapScene({
           frame={frame}
           year={year}
           metricName={metricName}
-          depth={depths?.get(hoveredFeature.name)}
+          valueFormatter={valueFormatter}
+          elevation={getEffectiveElevation(
+            hoveredFeature.name,
+            renderMode,
+            depths,
+            metricHeights,
+            cases,
+            maxAbs,
+          )}
         />
       )}
     </>

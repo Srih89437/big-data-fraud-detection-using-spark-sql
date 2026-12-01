@@ -1,18 +1,17 @@
-// Searchable statewise case table with yearly history and CSV/JSON export.
+// Data Explorer Matrix — Video-2 Interactive Table UI at Full Scale
+// Searchable, sortable, keyboard-accessible, with BOM + formula-injection guarded CSV & JSON exports.
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   ArrowDown,
   ArrowUp,
-  Download,
+  ArrowUpDown,
   Search,
-  Filter,
   CheckCircle2,
   FileSpreadsheet,
   FileCode,
   ExternalLink,
-  Table as TableIcon,
 } from 'lucide-react';
 import type { MatrixRow, StateRow } from '../lib/types';
 import { Skeleton } from './ui';
@@ -23,7 +22,6 @@ export interface DataExplorerProps {
   year: number;
   loading: boolean;
   onSelect: (name: string) => void;
-  /** Full historical matrix: jurisdiction -> year -> cases. */
   history: Map<string, Map<number, number>>;
   matrixRows?: MatrixRow[];
 }
@@ -33,6 +31,13 @@ type SortDir = 'asc' | 'desc';
 type CategoryFilter = 'all' | 'State' | 'Union Territory' | 'high_volume';
 
 const fmt = (n: number) => n.toLocaleString('en-IN');
+
+function csvSafeCell(v: string | number): string {
+  const s = String(v);
+  // Protect Excel/Sheets against CSV formula injection
+  const guarded = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+  return /[",\r\n]/.test(guarded) ? `"${guarded.replace(/"/g, '""')}"` : guarded;
+}
 
 function toCsv(
   rows: StateRow[],
@@ -44,25 +49,18 @@ function toCsv(
   for (const r of rows) {
     const hist = history.get(r.state_ut);
     const yearVals = years.map((y) => hist?.get(y) ?? '');
-    lines.push(
-      [r.state_ut, r.category, r.cases, ...yearVals]
-        .map((v) => {
-          const s = String(v);
-          return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
-        })
-        .join(','),
-    );
+    lines.push([r.state_ut, r.category, r.cases, ...yearVals].map(csvSafeCell).join(','));
   }
-  return lines.join('\n');
+  return `\uFEFF${lines.join('\r\n')}`;
 }
 
-function MiniSparkline({ points, color = '#E07A38' }: { points: number[]; color?: string }) {
+function MiniSparkline({ points, color = '#00FF41' }: { points: number[]; color?: string }) {
   if (!points || points.length < 2) return null;
   const min = Math.min(...points);
   const max = Math.max(...points);
   const range = max - min || 1;
-  const width = 64;
-  const height = 18;
+  const width = 68;
+  const height = 20;
   const coords = points.map((p, idx) => {
     const x = (idx / (points.length - 1)) * (width - 6) + 3;
     const y = height - 3 - ((p - min) / range) * (height - 6);
@@ -74,7 +72,7 @@ function MiniSparkline({ points, color = '#E07A38' }: { points: number[]; color?
   return (
     <svg width={width} height={height} className="inline-sparkline" aria-hidden="true">
       <path d={pathD} fill="none" stroke={color} strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" />
-      <circle cx={lastCoord[0]} cy={lastCoord[1]} r={2.2} fill={color} />
+      <circle cx={lastCoord[0]} cy={lastCoord[1]} r={2.3} fill={color} />
     </svg>
   );
 }
@@ -93,6 +91,22 @@ export function DataExplorer({
   const [sortKey, setSortKey] = useState<SortKey>('cases');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const toastTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    };
+  }, []);
+
+  const counts = useMemo(() => {
+    return {
+      all: states.length,
+      state: states.filter((s) => s.category === 'State').length,
+      ut: states.filter((s) => s.category === 'Union Territory').length,
+      high: states.filter((s) => s.cases >= 5000).length,
+    };
+  }, [states]);
 
   const maxCasesInYear = useMemo(() => {
     let m = 1;
@@ -102,11 +116,17 @@ export function DataExplorer({
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase();
+    const numericThreshold = /^>?\s*\d+$/.test(q) ? Number(q.replace(/[^\d]/g, '')) : null;
     let out = states.filter((s) => {
       if (filter === 'State' && s.category !== 'State') return false;
       if (filter === 'Union Territory' && s.category !== 'Union Territory') return false;
       if (filter === 'high_volume' && s.cases < 5000) return false;
-      if (q && !s.state_ut.toLowerCase().includes(q)) return false;
+      if (q) {
+        if (numericThreshold !== null && !Number.isNaN(numericThreshold)) {
+          return s.cases >= numericThreshold || String(s.cases).includes(q);
+        }
+        return s.state_ut.toLowerCase().includes(q) || s.category.toLowerCase().includes(q);
+      }
       return true;
     });
 
@@ -119,8 +139,8 @@ export function DataExplorer({
       } else if (sortKey === 'cases') {
         cmp = a.cases - b.cases;
       } else if (typeof sortKey === 'number') {
-        const valA = history.get(a.state_ut)?.get(sortKey) ?? 0;
-        const valB = history.get(b.state_ut)?.get(sortKey) ?? 0;
+        const valA = history.get(a.state_ut)?.get(sortKey) ?? -1;
+        const valB = history.get(b.state_ut)?.get(sortKey) ?? -1;
         cmp = valA - valB;
       }
       return sortDir === 'asc' ? cmp : -cmp;
@@ -138,24 +158,31 @@ export function DataExplorer({
     }
   };
 
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToastMessage(null), 3000);
+  };
+
   const handleDownloadCsv = () => {
     const csvContent = toCsv(rows, years, history);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `India_Cybercrime_${year}_Matrix.csv`;
+    a.download = `FraudLens_India_${year}_Matrix.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast(`Downloaded CSV for ${rows.length} jurisdictions`);
+    showToast(`Exported CSV for ${rows.length} jurisdictions`);
   };
 
   const handleDownloadJson = () => {
     const data = rows.map((r) => {
       const hist = history.get(r.state_ut);
-      const multiYear: Record<string, number> = {};
+      const multiYear: Record<string, number | null> = {};
       for (const y of years) {
-        multiYear[String(y)] = hist?.get(y) ?? 0;
+        const v = hist?.get(y);
+        multiYear[String(y)] = v !== undefined ? v : null;
       }
       return {
         jurisdiction: r.state_ut,
@@ -169,24 +196,29 @@ export function DataExplorer({
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `India_Cybercrime_${year}_Matrix.json`;
+    a.download = `FraudLens_India_${year}_Matrix.json`;
     a.click();
     URL.revokeObjectURL(url);
     showToast(`Exported JSON for ${rows.length} jurisdictions`);
   };
 
-  const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
-  };
+  const sortIcon = (key: SortKey) =>
+    sortKey === key ? (
+      sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />
+    ) : (
+      <ArrowUpDown size={11} className="dim-sort-icon" />
+    );
+
+  const ariaSort = (key: SortKey): 'ascending' | 'descending' | 'none' =>
+    sortKey === key ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none';
 
   return (
     <div className="explorer-root-container">
-      {/* Toast Notification */}
       <AnimatePresence>
         {toastMessage && (
           <motion.div
             className="explorer-toast-pill"
+            role="status"
             initial={{ opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -20 }}
@@ -197,127 +229,145 @@ export function DataExplorer({
         )}
       </AnimatePresence>
 
-      {/* Explorer Command Header */}
+      {/* Header */}
       <div className="explorer-header-deck">
         <div className="explorer-header-left">
           <div className="explorer-eyebrow">
             <span className="eyebrow-accent-dot" />
-            <span className="eyebrow-title">CENTRAL JURISDICTION MATRIX</span>
+            <span className="eyebrow-title">DATA EXPLORER // SPARK SQL MATRIX</span>
             <span className="eyebrow-slash">/</span>
-            <span className="eyebrow-year">MASTER DATASET</span>
+            <span className="eyebrow-year">CYCLE {year}</span>
           </div>
           <h1 className="explorer-main-headline">
-            All 36 jurisdictions,
-            <span className="headline-gradient-text"> in one table.</span>
+            All 36 Jurisdictions,{' '}
+            <span className="headline-gradient-text">Standardized &amp; Audited.</span>
           </h1>
           <p className="explorer-headline-desc">
-            Compare registered case counts across states and union territories from 2020 to 2024.
+            Filter, search by state or case volume, sort multi-year columns, and export verified records.
           </p>
         </div>
 
-        {/* Action Buttons */}
         <div className="explorer-export-actions">
-          <button className="explorer-action-btn stripe-glow-btn" onClick={handleDownloadCsv}>
+          <button type="button" className="explorer-action-btn stripe-glow-btn" onClick={handleDownloadCsv}>
             <FileSpreadsheet size={14} />
             <span>Export CSV</span>
           </button>
-          <button className="explorer-action-btn ghost-action-btn" onClick={handleDownloadJson}>
+          <button type="button" className="explorer-action-btn ghost-action-btn" onClick={handleDownloadJson}>
             <FileCode size={14} />
             <span>Export JSON</span>
           </button>
         </div>
       </div>
 
-      {/* High-Performance Filter & Search Bar */}
+      {/* Toolbar */}
       <div className="explorer-toolbar-bar">
         <div className="explorer-search-input-wrap">
           <Search size={15} className="search-icon" />
           <input
             type="text"
-            placeholder="Search state, union territory, or volume threshold…"
+            aria-label="Search jurisdictions or minimum case threshold"
+            placeholder="Search jurisdiction name or min volume (e.g. Telangana or 5000)…"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
           {query && (
-            <button className="clear-search-btn" onClick={() => setQuery('')}>✕</button>
+            <button type="button" className="clear-search-btn" onClick={() => setQuery('')} aria-label="Clear search">
+              ✕
+            </button>
           )}
         </div>
 
-        <div className="explorer-filter-pills">
+        <div className="explorer-filter-pills" role="group" aria-label="Jurisdiction filters">
           <button
+            type="button"
             className={`filter-chip ${filter === 'all' ? 'active-chip' : ''}`}
             onClick={() => setFilter('all')}
           >
-            All Jurisdictions ({states.length})
+            All ({counts.all})
           </button>
           <button
+            type="button"
             className={`filter-chip ${filter === 'State' ? 'active-chip' : ''}`}
             onClick={() => setFilter('State')}
           >
-            States (28)
+            States ({counts.state})
           </button>
           <button
+            type="button"
             className={`filter-chip ${filter === 'Union Territory' ? 'active-chip' : ''}`}
             onClick={() => setFilter('Union Territory')}
           >
-            UTs (8)
+            UTs ({counts.ut})
           </button>
           <button
+            type="button"
             className={`filter-chip ${filter === 'high_volume' ? 'active-chip' : ''}`}
             onClick={() => setFilter('high_volume')}
           >
-            High Volume (&gt;5,000 FIRs)
+            High Volume ≥5,000 ({counts.high})
           </button>
         </div>
       </div>
 
-      {/* Central High-Density Table */}
-      <div className="explorer-matrix-card">
+      {/* Video-2 High-Density Table */}
+      <div className="explorer-matrix-card v2-card">
+        <div className="matrix-top-status-bar">
+          <span className="dash-live-dot">● {states.length > 0 ? 'Live Spark SQL Data' : 'Data Unavailable'}</span>
+          <span className="matrix-status-hint">Click any row to open Jurisdiction Dossier</span>
+        </div>
+
         <div className="matrix-table-wrap">
           <table className="matrix-table">
             <thead>
               <tr>
-                <th className="col-rank">#</th>
-                <th className="col-jurisdiction sortable-th" onClick={() => toggleSort('name')}>
-                  <div className="th-content">
+                <th scope="col" className="col-rank">#</th>
+                <th scope="col" className="col-jurisdiction" aria-sort={ariaSort('name')}>
+                  <button type="button" className="sort-header-btn" onClick={() => toggleSort('name')}>
                     <span>JURISDICTION</span>
-                    {sortKey === 'name' && (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-                  </div>
+                    {sortIcon('name')}
+                  </button>
                 </th>
-                <th className="col-category sortable-th" onClick={() => toggleSort('category')}>
-                  <div className="th-content">
-                    <span>CLASSIFICATION</span>
-                    {sortKey === 'category' && (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-                  </div>
+                <th scope="col" className="col-category" aria-sort={ariaSort('category')}>
+                  <button type="button" className="sort-header-btn" onClick={() => toggleSort('category')}>
+                    <span>CATEGORY</span>
+                    {sortIcon('category')}
+                  </button>
                 </th>
-                <th className="col-active-cases sortable-th text-right" onClick={() => toggleSort('cases')}>
-                  <div className="th-content justify-end">
+                <th scope="col" className="col-active-cases text-right" aria-sort={ariaSort('cases')}>
+                  <button type="button" className="sort-header-btn justify-end" onClick={() => toggleSort('cases')}>
                     <span>CASES ({year})</span>
-                    {sortKey === 'cases' && (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-                  </div>
+                    {sortIcon('cases')}
+                  </button>
                 </th>
-                <th className="col-sparkbar">VOLUME RATIO</th>
-                <th className="col-trend-sparkline text-center">5-YR TREND</th>
+                <th scope="col" className="col-sparkbar">VOLUME RATIO</th>
+                <th scope="col" className="col-trend-sparkline text-center">5-YR TREND</th>
                 {years.map((y) => (
                   <th
+                    scope="col"
                     key={y}
-                    className={`col-hist-year sortable-th text-right ${year === y ? 'active-col-th' : ''}`}
-                    onClick={() => toggleSort(y)}
+                    className={`col-hist-year text-right ${year === y ? 'active-col-th' : ''}`}
+                    aria-sort={ariaSort(y)}
                   >
-                    <div className="th-content justify-end">
+                    <button type="button" className="sort-header-btn justify-end" onClick={() => toggleSort(y)}>
                       <span>{y}</span>
-                      {sortKey === y && (sortDir === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
-                    </div>
+                      {sortIcon(y)}
+                    </button>
                   </th>
                 ))}
-                <th className="col-action">DOSSIER</th>
+                <th scope="col" className="col-action">RISK TIER / VIEW</th>
               </tr>
             </thead>
             <tbody>
               {loading && states.length === 0 ? (
                 <tr>
                   <td colSpan={6 + years.length}>
-                    <Skeleton height={200} />
+                    <Skeleton height={220} />
+                  </td>
+                </tr>
+              ) : states.length === 0 ? (
+                <tr>
+                  <td colSpan={6 + years.length} className="empty-table-cell">
+                    Dataset unavailable while Spark SQL backend is offline.
                   </td>
                 </tr>
               ) : rows.length === 0 ? (
@@ -330,9 +380,27 @@ export function DataExplorer({
                 rows.map((r, idx) => {
                   const hist = history.get(r.state_ut);
                   const barWidth = Math.max(3, Math.min(100, (r.cases / maxCasesInYear) * 100));
+                  const tier =
+                    r.cases >= 5000
+                      ? { label: 'HIGH', cls: 'status-high' }
+                      : r.cases >= 1000
+                        ? { label: 'ELEVATED', cls: 'status-medium' }
+                        : { label: 'BASELINE', cls: 'status-low' };
+
                   return (
-                    <tr key={r.state_ut} className="matrix-tr" onClick={() => onSelect(r.state_ut)}>
-                      <td className="col-rank">{idx + 1}</td>
+                    <tr
+                      key={r.state_ut}
+                      className="matrix-tr"
+                      tabIndex={0}
+                      onClick={() => onSelect(r.state_ut)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelect(r.state_ut);
+                        }
+                      }}
+                    >
+                      <td className="col-rank tabular-num">{idx + 1}</td>
                       <td className="col-jurisdiction">
                         <strong className="jurisdiction-name">{r.state_ut}</strong>
                       </td>
@@ -357,7 +425,7 @@ export function DataExplorer({
                         {(() => {
                           const mRow = matrixRows?.find((m) => m.state_ut === r.state_ut);
                           const pts = mRow?.sparkline || years.map((y) => hist?.get(y) ?? 0);
-                          const trendColor = pts[pts.length - 1] >= pts[0] ? '#E07A38' : '#22C55E';
+                          const trendColor = pts[pts.length - 1] >= pts[0] ? '#00FF41' : '#00E5FF';
                           return <MiniSparkline points={pts} color={trendColor} />;
                         })()}
                       </td>
@@ -374,11 +442,21 @@ export function DataExplorer({
                           </td>
                         );
                       })}
-                      <td className="col-action" onClick={(e) => { e.stopPropagation(); onSelect(r.state_ut); }}>
-                        <button className="open-dossier-link" title={`Open ${r.state_ut} dossier`}>
-                          <span>Dossier</span>
-                          <ExternalLink size={11} />
-                        </button>
+                      <td className="col-action">
+                        <div className="table-action-flex">
+                          <span className={`status-badge ${tier.cls}`}>{tier.label}</span>
+                          <button
+                            type="button"
+                            className="open-dossier-link"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onSelect(r.state_ut);
+                            }}
+                            title={`Open ${r.state_ut} dossier`}
+                          >
+                            <ExternalLink size={12} />
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -389,7 +467,12 @@ export function DataExplorer({
         </div>
 
         <div className="matrix-footer-deck">
-          <span className="footer-records-count">Showing {rows.length} of {states.length} reporting jurisdictions</span>
+          <span className="footer-records-count">
+            {states.length > 0
+              ? `Showing ${rows.length} of ${states.length} reporting jurisdictions`
+              : 'Showing 0 of 0 — Data unavailable'}
+          </span>
+          <span className="footer-source-tag">Source: Crime in India, PIB (21 July 2026)</span>
         </div>
       </div>
     </div>

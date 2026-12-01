@@ -85,7 +85,7 @@ function shapeFromRing(
 export function buildStateGeometry(
   feature: ProjectedFeature,
   frame: Frame,
-  depth: number,
+  depth = 1.0,
 ): THREE.ExtrudeGeometry {
   const shapes: THREE.Shape[] = [];
   feature.outers.forEach((outer, idx) => {
@@ -113,12 +113,45 @@ export function buildStateGeometry(
     steps: 1,
   });
 
-  // ExtrudeGeometry extrudes along +Z (in 2D coordinate system).
-  // Rotate by -PI/2 so that 2D Y becomes 3D -Z, meaning Y_2d (-sy) becomes Z_3d (+sy).
-  // The extrusion direction (originally +Z in 2D) becomes +Y in 3D.
   geom.rotateX(-Math.PI / 2);
   geom.computeVertexNormals();
   return geom;
+}
+
+/**
+ * Build a crisp 2D perimeter LineSegments geometry at Y=0 covering all outer rings
+ * and holes so borders sit cleanly on the extruded roof without diagonal wall artifacts.
+ */
+export function buildStatePerimeterGeometry(
+  feature: ProjectedFeature,
+  frame: Frame,
+): THREE.BufferGeometry {
+  const coords: number[] = [];
+
+  const appendRingSegments = (pts: [number, number][]) => {
+    if (pts.length < 2) return;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      const b = pts[(i + 1) % pts.length];
+      const [ax, az] = toScene(a[0], a[1], frame);
+      const [bx, bz] = toScene(b[0], b[1], frame);
+      coords.push(ax, 0, az, bx, 0, bz);
+    }
+  };
+
+  feature.outers.forEach((outer, idx) => {
+    appendRingSegments(outer.points);
+    const holes = feature.holes[idx];
+    if (holes) {
+      for (const hole of holes) {
+        appendRingSegments(hole.points);
+      }
+    }
+  });
+
+  const lineGeom = new THREE.BufferGeometry();
+  lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(coords, 3));
+  return lineGeom;
 }
 
 /** Axis-aligned bounds of a feature in scene space (for camera framing). */

@@ -1,6 +1,6 @@
 """
 Dataset Studio Backend Engine:
-Manages uploaded datasets, profiling, schema inference, recommendations,
+Manages uploaded datasets, Spark profiling, schema inference,
 data previews, dynamic aggregations, and 3D visualization coordinate data.
 Completely isolated from the baseline statewise tables.
 """
@@ -145,13 +145,12 @@ def infer_column_type(values: List[Any]) -> Tuple[str, Optional[str]]:
 
 
 def profile_dataset(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Generates schema profile, column statistics, cardinality, and recommendations."""
+    """Generates schema profile, column statistics, and cardinality."""
     if not rows:
         return {
             "row_count": 0,
             "column_count": 0,
             "columns": [],
-            "recommendations": []
         }
 
     total_rows = len(rows)
@@ -236,7 +235,6 @@ def profile_dataset(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
         "categorical_columns": categorical_cols,
         "datetime_columns": datetime_cols,
         "geographic_columns": geo_cols,
-        "recommendations": []
     }
 
 
@@ -435,3 +433,285 @@ def seed_demo_datasets():
 
 # Seed preloaded analytical datasets on import
 seed_demo_datasets()
+
+
+def load_dataset_spark(spark: Any, file_path: Path):
+    """Load CSV/TSV/JSON/JSONL file into an Apache Spark DataFrame."""
+    ext = file_path.suffix.lower()
+    if ext == ".csv":
+        return (
+            spark.read.option("header", True)
+            .option("inferSchema", True)
+            .option("mode", "PERMISSIVE")
+            .csv(str(file_path))
+        )
+    elif ext == ".tsv":
+        return (
+            spark.read.option("header", True)
+            .option("sep", "\t")
+            .option("inferSchema", True)
+            .option("mode", "PERMISSIVE")
+            .csv(str(file_path))
+        )
+    elif ext in (".json", ".jsonl"):
+        return (
+            spark.read.option("multiLine", ext == ".json")
+            .option("mode", "PERMISSIVE")
+            .json(str(file_path))
+        )
+    raise ValueError(f"Unsupported format for Spark ingestion: {ext}")
+
+
+def _spark_dtype_bucket(dtype_str: str) -> Tuple[str, str]:
+    d = dtype_str.lower()
+    if any(k in d for k in ("int", "double", "float", "decimal", "long", "short", "byte")):
+        return "numeric", ("integer" if "int" in d or "long" in d else "float")
+    if any(k in d for k in ("date", "timestamp")):
+        return "datetime", "timestamp"
+    return "categorical", "text"
+
+
+def profile_dataset_spark(spark: Any, file_path: Path) -> Dict[str, Any]:
+    """
+    Profile a dataset inside Apache Spark:
+    - Computes total row count, distinct row count, and duplicate count via Spark
+    - Computes null ratios, distinct counts, min/max/avg/median/stddev via Spark aggregations
+    - Checks geographic Indian jurisdiction coverage and Fraud Detection schema compatibility
+    """
+    from time import perf_counter
+    from pyspark.sql import functions as F
+
+    try:
+        from backend.fraud_engine import check_fraud_schema_compatibility
+    except ImportError:
+        from fraud_engine import check_fraud_schema_compatibility
+
+    t0 = perf_counter()
+    df = load_dataset_spark(spark, file_path).cache()
+    total_rows = int(df.count())
+    partitions = int(df.rdd.getNumPartitions())
+    cols = df.columns
+
+    if total_rows == 0 or not cols:
+        df.unpersist()
+        return {
+            "row_count": 0,
+            "distinct_row_count": 0,
+            "duplicate_row_count": 0,
+            "column_count": len(cols),
+            "columns": [],
+            "numeric_columns": [],
+            "categorical_columns": [],
+            "datetime_columns": [],
+            "geographic_columns": [],
+            "engine": f"Apache Spark SQL {spark.version}",
+            "partitions": partitions,
+            "processing_ms": round((perf_counter() - t0) * 1000, 1),
+            "fraud_compatibility": check_fraud_schema_compatibility(cols),
+        }
+
+    distinct_rows = int(df.dropDuplicates().count())
+    duplicate_rows = max(0, total_rows - distinct_rows)
+
+    # Single-pass Spark aggregation for nulls & distinct counts
+    agg_exprs = []
+    for i, c in enumerate(cols):
+        col_ref = F.col(f"`{c}`")
+        non_empty = col_ref.isNotNull() & (F.trim(col_ref.cast("string")) != "") & (F.lower(F.trim(col_ref.cast("string"))) != "null")
+        agg_exprs.append(F.sum(F.when(~non_empty, 1).otherwise(0)).alias(f"null_{i}"))
+        agg_exprs.append(F.countDistinct(F.when(non_empty, col_ref.cast("string"))).alias(f"card_{i}"))
+
+    summary_row = df.agg(*agg_exprs).collect()[0].asDict()
+
+    sample_rows = [r.asDict() for r in df.limit(20).collect()]
+
+    columns_meta: List[Dict[str, Any]] = []
+    numeric_cols: List[str] = []
+    categorical_cols: List[str] = []
+    datetime_cols: List[str] = []
+    geo_cols: List[str] = []
+
+    for i, (col_name, spark_dtype) in enumerate(df.dtypes):
+        null_count = int(summary_row.get(f"null_{i}") or 0)
+        cardinality = int(summary_row.get(f"card_{i}") or 0)
+        col_type, subtype = _spark_dtype_bucket(spark_dtype)
+
+        # Check Indian state/UT semantic match on sample values
+        sample_vals = [
+            str(r.get(col_name))
+            for r in sample_rows
+            if r.get(col_name) is not None and str(r.get(col_name)).strip() != ""
+        ]
+        if col_type == "categorical" and sample_vals:
+            geo_hits = sum(1 for v in sample_vals if v.strip().lower() in INDIAN_STATES)
+            if geo_hits >= max(1, len(sample_vals) // 3) or "state" in col_name.lower():
+                if any(v.strip().lower() in INDIAN_STATES for v in sample_vals):
+                    col_type = "geographic"
+                    subtype = "india_state"
+
+        # Check timestamp string format if typed as string
+        if col_type == "categorical" and sample_vals and any(k in col_name.lower() for k in ("date", "time", "month")):
+            col_type = "datetime"
+            subtype = "timestamp"
+
+        null_pct = round((null_count / max(total_rows, 1)) * 100, 1)
+        cardinality_ratio = round(cardinality / max(total_rows, 1), 4)
+        semantic_type = "india_state_ut" if subtype == "india_state" else (subtype or "general")
+
+        stats: Dict[str, Any] = {
+            "name": col_name,
+            "type": col_type,
+            "spark_type": spark_dtype,
+            "inferred_type": col_type if col_type != "geographic" else "categorical",
+            "subtype": subtype,
+            "semantic_type": semantic_type,
+            "null_count": null_count,
+            "null_pct": null_pct,
+            "null_percentage": null_pct,
+            "cardinality": cardinality,
+            "unique_count": cardinality,
+            "cardinality_ratio": cardinality_ratio,
+            "total_count": total_rows,
+            "sample_values": sample_vals[:6],
+        }
+
+        if col_type == "numeric":
+            num_row = df.agg(
+                F.min(F.col(f"`{col_name}`").cast("double")).alias("mn"),
+                F.max(F.col(f"`{col_name}`").cast("double")).alias("mx"),
+                F.avg(F.col(f"`{col_name}`").cast("double")).alias("av"),
+                F.stddev_pop(F.col(f"`{col_name}`").cast("double")).alias("sd"),
+                F.percentile_approx(F.col(f"`{col_name}`").cast("double"), 0.5).alias("med"),
+            ).collect()[0]
+            if num_row["mn"] is not None:
+                stats["min"] = round(float(num_row["mn"]), 2)
+                stats["max"] = round(float(num_row["mx"]), 2)
+                stats["mean"] = round(float(num_row["av"]), 2)
+                stats["median"] = round(float(num_row["med"] if num_row["med"] is not None else num_row["av"]), 2)
+                stats["stddev"] = round(float(num_row["sd"] or 0.0), 2)
+            numeric_cols.append(col_name)
+        elif col_type == "datetime":
+            datetime_cols.append(col_name)
+        elif col_type == "geographic":
+            categorical_cols.append(col_name)
+            geo_cols.append(col_name)
+        else:
+            categorical_cols.append(col_name)
+
+        columns_meta.append(stats)
+
+    df.unpersist()
+    duration_ms = round((perf_counter() - t0) * 1000, 1)
+
+    return {
+        "row_count": total_rows,
+        "distinct_row_count": distinct_rows,
+        "duplicate_row_count": duplicate_rows,
+        "column_count": len(cols),
+        "columns": columns_meta,
+        "numeric_columns": numeric_cols,
+        "categorical_columns": categorical_cols,
+        "datetime_columns": datetime_cols,
+        "geographic_columns": geo_cols,
+        "engine": f"Apache Spark SQL {spark.version}",
+        "partitions": partitions,
+        "processing_ms": duration_ms,
+        "fraud_compatibility": check_fraud_schema_compatibility(cols),
+    }
+
+
+def query_dataset_spark(
+    spark: Any,
+    file_path: Path,
+    x_col: Optional[str] = None,
+    y_col: Optional[str] = None,
+    z_col: Optional[str] = None,
+    color_col: Optional[str] = None,
+    size_col: Optional[str] = None,
+    agg_func: str = "sum",
+    limit: int = 400,
+    filters: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Execute filtering & groupBy aggregation via Apache Spark DataFrames for Dataset Studio."""
+    from time import perf_counter
+    from pyspark.sql import functions as F
+
+    t0 = perf_counter()
+    df = load_dataset_spark(spark, file_path)
+
+    if filters:
+        for k, v in filters.items():
+            if v and k in df.columns:
+                df = df.filter(F.lower(F.col(f"`{k}`").cast("string")) == str(v).lower())
+
+    partitions = int(df.rdd.getNumPartitions())
+    points: List[Dict[str, Any]] = []
+
+    if x_col and y_col and x_col in df.columns and y_col in df.columns:
+        x_expr = F.coalesce(F.col(f"`{x_col}`").cast("string"), F.lit("Unknown")).alias("x_label")
+        z_expr = (
+            F.coalesce(F.col(f"`{z_col}`").cast("string"), F.lit("Default"))
+            if (z_col and z_col in df.columns)
+            else F.lit("All")
+        ).alias("z_label")
+        y_num = F.col(f"`{y_col}`").cast("double")
+
+        agg_lower = (agg_func or "sum").lower()
+        if agg_lower in ("avg", "mean"):
+            y_agg = F.avg(y_num).alias("y_val")
+        elif agg_lower == "max":
+            y_agg = F.max(y_num).alias("y_val")
+        elif agg_lower == "min":
+            y_agg = F.min(y_num).alias("y_val")
+        elif agg_lower == "count":
+            y_agg = F.count(F.lit(1)).cast("double").alias("y_val")
+        else:
+            y_agg = F.sum(y_num).alias("y_val")
+
+        agg_cols = [y_agg, F.count(F.lit(1)).alias("cnt")]
+        if color_col and color_col in df.columns:
+            agg_cols.append(F.first(F.col(f"`{color_col}`"), ignorenulls=True).alias("color_raw"))
+        if size_col and size_col in df.columns:
+            agg_cols.append(F.avg(F.col(f"`{size_col}`").cast("double")).alias("size_raw"))
+
+        grouped = df.select(x_expr, z_expr, "*").groupBy("x_label", "z_label").agg(*agg_cols).limit(limit).collect()
+
+        for row in grouped:
+            d = row.asDict()
+            y_val = round(float(d.get("y_val") or 0.0), 2)
+            color_val = d.get("color_raw") if (color_col and "color_raw" in d) else y_val
+            size_val = round(float(d.get("size_raw") or 1.0), 2) if (size_col and "size_raw" in d) else 1.0
+            points.append({
+                "x_label": str(d.get("x_label") or "Unknown"),
+                "z_label": str(d.get("z_label") or "All"),
+                "y_val": y_val,
+                "color_val": color_val,
+                "size_val": size_val,
+                "count": int(d.get("cnt") or 0),
+            })
+    else:
+        for row in df.limit(limit).collect():
+            points.append(row.asDict())
+
+    y_vals = [p["y_val"] for p in points if isinstance(p, dict) and "y_val" in p]
+    min_val = min(y_vals) if y_vals else 0.0
+    max_val = max(y_vals) if y_vals else 1.0
+
+    return {
+        "points": points,
+        "meta": {
+            "total_sampled": len(points),
+            "agg_func": agg_func,
+            "x_col": x_col,
+            "y_col": y_col,
+            "z_col": z_col,
+            "color_col": color_col,
+            "size_col": size_col,
+            "min_val": min_val,
+            "max_val": max_val,
+            "engine": f"Apache Spark SQL {spark.version}",
+            "partitions": partitions,
+            "processing_ms": round((perf_counter() - t0) * 1000, 1),
+        },
+    }
+

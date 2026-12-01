@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import * as THREE from 'three';
-import { Canvas } from '@react-three/fiber';
+import { VisibleCanvas } from '../../VisibleCanvas';
 import { OrbitControls, Html, Line } from '@react-three/drei';
 import type { QueryResult } from '../types';
 
@@ -42,11 +42,9 @@ function PointItem({
       >
         <sphereGeometry args={[hovered ? 0.16 : 0.1, 16, 16]} />
         <meshStandardMaterial
-          color={hovered ? '#38bdf8' : color}
-          emissive={hovered ? '#0284c7' : color}
-          emissiveIntensity={hovered ? 0.6 : 0.25}
-          roughness={0.2}
-          metalness={0.5}
+          color={hovered ? '#38BDF8' : color}
+          roughness={0.35}
+          metalness={0.18}
         />
       </mesh>
 
@@ -54,8 +52,8 @@ function PointItem({
         <Html position={[0, 0.3, 0]} center zIndexRange={[50, 0]} style={{ pointerEvents: 'none' }}>
           <div
             style={{
-              background: 'rgba(15, 23, 42, 0.95)',
-              border: '1px solid rgba(56, 189, 248, 0.5)',
+              background: 'rgba(10, 14, 20, 0.96)',
+              border: '1px solid rgba(0, 255, 65, 0.5)',
               borderRadius: 6,
               padding: '6px 10px',
               color: '#f8fafc',
@@ -68,7 +66,7 @@ function PointItem({
             <div>{xCol}: <strong>{record[xCol]}</strong></div>
             <div>{yCol}: <strong>{record[yCol]}</strong></div>
             <div>{zCol}: <strong>{record[zCol]}</strong></div>
-            {colorCol && <div>{colorCol}: <strong style={{ color: '#fbbf24' }}>{record[colorCol]}</strong></div>}
+            {colorCol && <div>{colorCol}: <strong style={{ color: '#00FF41' }}>{record[colorCol]}</strong></div>}
           </div>
         </Html>
       )}
@@ -119,7 +117,7 @@ export function ScatterPlot3D({ data, dark = true }: ScatterPlot3DProps) {
       const pz = ((vz - minZ) / spanZ) * boxSize - half;
 
       const t = (vy - minY) / spanY;
-      const color = new THREE.Color('#38bdf8').lerp(new THREE.Color('#f59e0b'), t);
+      const color = new THREE.Color('#00E5FF').lerp(new THREE.Color('#00FF41'), t);
       const normalizedRecord = {
         ...r,
         [xCol]: r[xCol] ?? r.x_label ?? vx,
@@ -142,7 +140,7 @@ export function ScatterPlot3D({ data, dark = true }: ScatterPlot3DProps) {
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-      <Canvas camera={{ position: [7, 7, 7], fov: 42 }}>
+      <VisibleCanvas camera={{ position: [7, 7, 7], fov: 42 }}>
         <ambientLight intensity={dark ? 0.7 : 0.9} />
         <directionalLight position={[10, 15, 10]} intensity={1.4} />
 
@@ -199,7 +197,7 @@ export function ScatterPlot3D({ data, dark = true }: ScatterPlot3DProps) {
         ))}
 
         <OrbitControls makeDefault minDistance={4} maxDistance={25} />
-      </Canvas>
+      </VisibleCanvas>
     </div>
   );
 }

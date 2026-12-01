@@ -1,10 +1,17 @@
-// Loads and prepares everything the 3D map needs: boundary features, projection
-// frame and per-jurisdiction extruded geometries. Built once, cached for reuse.
+// Loads and prepares simplified boundary features, unit-extruded geometries
+// (computed once per load so year/height/mode transitions run in O(1) without CPU rebuilds),
+// clean perimeter outlines, and mode-specific elevation metrics.
 
 import { useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { loadIndiaGeoJSON, projectAll, unionBBox, type ProjectedFeature } from '../lib/geo';
-import { buildStateGeometry, computeFrame, toScene, type Frame } from './geometry';
+import {
+  buildStateGeometry,
+  buildStatePerimeterGeometry,
+  computeFrame,
+  toScene,
+  type Frame,
+} from './geometry';
 
 export type RenderMode3D = 'prism' | 'column' | 'bubble' | 'bar_matrix' | 'relief' | 'choropleth';
 
@@ -12,40 +19,43 @@ export interface MapData {
   features: Map<string, ProjectedFeature>;
   ordered: ProjectedFeature[];
   frame: Frame;
+  /** Memoized unit-height (depth = 1.0) geometries — scaled on GPU via mesh.scale.y */
   geometries: Map<string, THREE.ExtrudeGeometry>;
+  /** Crisp perimeter roof outlines at Y = 0 — elevated cleanly with state cap height */
+  perimeters: Map<string, THREE.BufferGeometry>;
+  /** Polygon extrusion height in scene units */
   depths: Map<string, number>;
+  /** Data-driven vertical height used by columns, bars, pins, tooltips */
+  metricHeights: Map<string, number>;
+  geometryStats: { rawVertices: number; simplifiedVertices: number; jurisdictionCount: number };
   ready: boolean;
   error: string | null;
 }
 
 export interface MapDataOptions {
-  /** Case counts keyed by jurisdiction name; drives extrusion depth. */
   cases: Map<string, number>;
   year?: number;
   heightScale?: number;
   renderMode?: RenderMode3D;
 }
 
-/**
- * Data-driven elevation scale:
- * Square-root height function: base ~0.04, max ~0.65.
- * Prevents skyscraper walls from occluding northern/interior states.
- */
+export const BASEPLATE_DEPTH = 0.06;
+
+/** Data-driven elevation scale with clear architectural relief and sqrt compression. */
 export function depthFor(
-  cases: number,
-  maxCases: number,
+  val: number,
+  maxAbs: number,
   renderMode: RenderMode3D = 'prism',
-  heightScale: number = 1.0,
+  heightScale = 1.0,
 ): number {
-  if (renderMode === 'choropleth') return 0.05;
-  if (maxCases <= 0) return 0.04 * heightScale;
-  const ratio = Math.max(0, cases) / maxCases;
+  if (renderMode === 'choropleth') return BASEPLATE_DEPTH;
+  if (maxAbs <= 0) return BASEPLATE_DEPTH * heightScale;
+  const ratio = Math.max(0, Math.abs(val)) / maxAbs;
   const t = Math.sqrt(ratio);
   if (renderMode === 'relief') {
-    return (0.04 + 0.32 * t) * heightScale;
+    return (0.06 + 0.58 * t) * heightScale;
   }
-  // 'prism' / 'column' / default: standard evidential survey height
-  return (0.04 + 0.61 * t) * heightScale;
+  return (0.08 + 1.32 * t) * heightScale;
 }
 
 export function useMapData(options: MapDataOptions): MapData {
@@ -56,7 +66,7 @@ export function useMapData(options: MapDataOptions): MapData {
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const { cases, year = 2024, heightScale = 1.0, renderMode = 'prism' } = options;
+  const { cases, heightScale = 1.0, renderMode = 'prism' } = options;
 
   useEffect(() => {
     let cancelled = false;
@@ -77,42 +87,96 @@ export function useMapData(options: MapDataOptions): MapData {
     };
   }, []);
 
-  const { geometries, depths } = useMemo(() => {
+  // Build unit-height ExtrudeGeometries and perimeter line buffers ONCE when GeoJSON loads
+  const { geometries, perimeters, geometryStats } = useMemo(() => {
     const geomMap = new Map<string, THREE.ExtrudeGeometry>();
-    const depthMap = new Map<string, number>();
-    if (!raw) return { geometries: geomMap, depths: depthMap };
+    const perimMap = new Map<string, THREE.BufferGeometry>();
+    let rawVertices = 0;
+    let simplifiedVertices = 0;
 
-    let maxCases = 0;
-    for (const f of raw.ordered) {
-      maxCases = Math.max(maxCases, cases.get(f.name) ?? 0);
+    if (!raw) {
+      return {
+        geometries: geomMap,
+        perimeters: perimMap,
+        geometryStats: { rawVertices: 0, simplifiedVertices: 0, jurisdictionCount: 0 },
+      };
     }
-    for (const f of raw.ordered) {
-      const depth = depthFor(cases.get(f.name) ?? 0, maxCases, renderMode, heightScale);
-      depthMap.set(f.name, depth);
-      geomMap.set(f.name, buildStateGeometry(f, raw.frame, depth));
-    }
-    return { geometries: geomMap, depths: depthMap };
-  }, [raw, cases, year, heightScale, renderMode]);
 
-  // Dispose geometries when the component unmounts or the source data changes.
+    for (const f of raw.ordered) {
+      rawVertices += f.rawVertexCount;
+      simplifiedVertices += f.simplifiedVertexCount;
+      geomMap.set(f.name, buildStateGeometry(f, raw.frame, 1.0));
+      perimMap.set(f.name, buildStatePerimeterGeometry(f, raw.frame));
+    }
+
+    return {
+      geometries: geomMap,
+      perimeters: perimMap,
+      geometryStats: {
+        rawVertices,
+        simplifiedVertices,
+        jurisdictionCount: raw.ordered.length,
+      },
+    };
+  }, [raw]);
+
+  // Dispose geometries & line buffers cleanly on unmount / GeoJSON swap
   useEffect(() => {
     return () => {
       for (const g of geometries.values()) g.dispose();
+      for (const p of perimeters.values()) p.dispose();
     };
-  }, [geometries]);
+  }, [geometries, perimeters]);
+
+  const useFlatBaseplate =
+    renderMode === 'choropleth' ||
+    renderMode === 'column' ||
+    renderMode === 'bubble' ||
+    renderMode === 'bar_matrix';
+
+  const { depths, metricHeights } = useMemo(() => {
+    const depthMap = new Map<string, number>();
+    const metricMap = new Map<string, number>();
+    if (!raw) return { depths: depthMap, metricHeights: metricMap };
+
+    let maxAbs = 0;
+    for (const f of raw.ordered) {
+      const v = cases.get(f.name);
+      if (v !== undefined && Number.isFinite(v)) {
+        maxAbs = Math.max(maxAbs, Math.abs(v));
+      }
+    }
+
+    for (const f of raw.ordered) {
+      const v = cases.get(f.name) ?? 0;
+      const metricDepth = depthFor(
+        v,
+        maxAbs,
+        renderMode === 'choropleth' ? 'prism' : renderMode,
+        heightScale,
+      );
+      const polyDepth = useFlatBaseplate ? BASEPLATE_DEPTH : metricDepth;
+      depthMap.set(f.name, polyDepth);
+      metricMap.set(f.name, metricDepth);
+    }
+
+    return { depths: depthMap, metricHeights: metricMap };
+  }, [raw, cases, heightScale, renderMode, useFlatBaseplate]);
 
   return {
     features: raw?.features ?? new Map(),
     ordered: raw?.ordered ?? [],
     frame: raw?.frame ?? computeFrame([]),
     geometries,
+    perimeters,
     depths,
+    metricHeights,
+    geometryStats,
     ready: raw !== null,
     error,
   };
 }
 
-/** Overall scene bounds of every feature (used for zoom-to-fit). */
 export function sceneUnionBounds(
   ordered: ProjectedFeature[],
   frame: Frame,

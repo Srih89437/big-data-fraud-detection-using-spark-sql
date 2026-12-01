@@ -49,6 +49,9 @@ export interface ProjectedFeature {
   bbox: { minX: number; minY: number; maxX: number; maxY: number };
   /** Exact visual interior centroid computed via polylabel. */
   centroid: [number, number];
+  /** Vertex count before and after planar simplification for geometry telemetry. */
+  rawVertexCount: number;
+  simplifiedVertexCount: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -251,8 +254,63 @@ export function loadIndiaGeoJSON(): Promise<GeoJsonFeatureCollection> {
 
 type Pos = [number, number];
 
-function ringPoints(ring: Pos[]): [number, number][] {
-  return ring.map(([lon, lat]) => project(lon, lat));
+/** Squared perpendicular distance from point p to segment a-b. */
+function pointToSegmentDistSq(p: [number, number], a: [number, number], b: [number, number]): number {
+  const dx = b[0] - a[0];
+  const dy = b[1] - a[1];
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq === 0) {
+    const ex = p[0] - a[0];
+    const ey = p[1] - a[1];
+    return ex * ex + ey * ey;
+  }
+  const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / lenSq));
+  const px = a[0] + t * dx;
+  const py = a[1] + t * dy;
+  const ex = p[0] - px;
+  const ey = p[1] - py;
+  return ex * ex + ey * ey;
+}
+
+/** Iterative Douglas-Peucker simplification for closed polygon rings (prevents stack overflow). */
+function simplifyClosedRing(pts: [number, number][], tolerance: number): [number, number][] {
+  if (pts.length <= 6) return pts;
+  const sqTol = tolerance * tolerance;
+  const keep = new Uint8Array(pts.length);
+  keep[0] = 1;
+  keep[pts.length - 1] = 1;
+  const stack: Array<[number, number]> = [[0, pts.length - 1]];
+
+  while (stack.length > 0) {
+    const [start, end] = stack.pop()!;
+    let maxDistSq = 0;
+    let index = -1;
+    for (let i = start + 1; i < end; i++) {
+      const d = pointToSegmentDistSq(pts[i], pts[start], pts[end]);
+      if (d > maxDistSq) {
+        index = i;
+        maxDistSq = d;
+      }
+    }
+    if (maxDistSq > sqTol && index !== -1) {
+      keep[index] = 1;
+      if (index - start > 1) stack.push([start, index]);
+      if (end - index > 1) stack.push([index, end]);
+    }
+  }
+
+  const out: [number, number][] = [];
+  for (let i = 0; i < pts.length; i++) {
+    if (keep[i]) out.push(pts[i]);
+  }
+  return out.length >= 4 ? out : pts;
+}
+
+function ringPoints(ring: Pos[]): { raw: number; pts: [number, number][] } {
+  const projected = ring.map(([lon, lat]) => project(lon, lat));
+  // 0.35 in d3 scale=1000 map space trims microscopic vertices while keeping coastline/border shape crisp
+  const simplified = simplifyClosedRing(projected, 0.35);
+  return { raw: projected.length, pts: simplified };
 }
 
 function bboxOfPoints(pts: [number, number][]) {
@@ -285,30 +343,35 @@ export function projectFeature(feature: GeoJsonFeature): ProjectedFeature | null
   let largestRing: [number, number][] | null = null;
   let largestRingHoles: [number, number][][] = [];
   let largestArea = -1;
+  let rawVertexCount = 0;
+  let simplifiedVertexCount = 0;
 
   for (const poly of polygons) {
     if (!poly.length) continue;
-    const outer = ringPoints(poly[0] as Pos[]);
-    if (outer.length < 3) continue;
-    outers.push({ points: outer });
+    const outerRes = ringPoints(poly[0] as Pos[]);
+    rawVertexCount += outerRes.raw;
+    simplifiedVertexCount += outerRes.pts.length;
+    if (outerRes.pts.length < 3) continue;
+    outers.push({ points: outerRes.pts });
 
     const polyHoles: Ring[] = [];
     const currentHolesForPoly: [number, number][][] = [];
     for (let h = 1; h < poly.length; h++) {
-      const hole = ringPoints(poly[h] as Pos[]);
-      if (hole.length >= 3) {
-        polyHoles.push({ points: hole });
-        currentHolesForPoly.push(hole);
+      const holeRes = ringPoints(poly[h] as Pos[]);
+      rawVertexCount += holeRes.raw;
+      simplifiedVertexCount += holeRes.pts.length;
+      if (holeRes.pts.length >= 3) {
+        polyHoles.push({ points: holeRes.pts });
+        currentHolesForPoly.push(holeRes.pts);
       }
     }
     holes.push(polyHoles);
 
-    // Approximate area via bounding box
-    const b = bboxOfPoints(outer);
+    const b = bboxOfPoints(outerRes.pts);
     const area = (b.maxX - b.minX) * (b.maxY - b.minY);
     if (area > largestArea) {
       largestArea = area;
-      largestRing = outer;
+      largestRing = outerRes.pts;
       largestRingHoles = currentHolesForPoly;
     }
   }
@@ -353,6 +416,8 @@ export function projectFeature(feature: GeoJsonFeature): ProjectedFeature | null
     holes,
     bbox: { minX, minY, maxX, maxY },
     centroid,
+    rawVertexCount,
+    simplifiedVertexCount,
   };
 }
 

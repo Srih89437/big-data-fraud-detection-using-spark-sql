@@ -19,17 +19,43 @@ try:
         CUSTOM_DIR,
         parse_file_to_records,
         profile_dataset,
+        profile_dataset_spark,
         query_dataset,
+        query_dataset_spark,
         seed_demo_datasets,
     )
+    from backend.fraud_engine import (
+        check_fraud_schema_compatibility,
+        ensure_all_spark_views,
+        get_bigdata_telemetry,
+        get_crime_head_analytics,
+        get_jurisdiction_intelligence,
+        list_investigations,
+        run_fraud_detection,
+        update_investigation,
+    )
+    from backend.sql_explorer import execute_readonly_sql, get_sql_catalog
 except ImportError:
     from dataset_service import (
         CUSTOM_DIR,
         parse_file_to_records,
         profile_dataset,
+        profile_dataset_spark,
         query_dataset,
+        query_dataset_spark,
         seed_demo_datasets,
     )
+    from fraud_engine import (
+        check_fraud_schema_compatibility,
+        ensure_all_spark_views,
+        get_bigdata_telemetry,
+        get_crime_head_analytics,
+        get_jurisdiction_intelligence,
+        list_investigations,
+        run_fraud_detection,
+        update_investigation,
+    )
+    from sql_explorer import execute_readonly_sql, get_sql_catalog
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data" / "statewise_cyber_crimes_2020_2024.csv"
@@ -46,6 +72,7 @@ async def lifespan(app: FastAPI):
             seed_demo_datasets()
             df = loaded_df()
             df.count()
+            ensure_all_spark_views(spark())
         except Exception as e:
             print(f"Warmup notice: {e}")
 
@@ -54,7 +81,7 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="India Cyber Crime Intelligence API", version="1.1.0", lifespan=lifespan)
+app = FastAPI(title="Big Data Fraud Detection & Crime Intelligence API", version="1.2.0", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -201,7 +228,7 @@ def health():
         return {
             "status": "healthy",
             "spark_connected": True,
-            "engine": "Apache Spark SQL 3.5",
+            "engine": f"Apache Spark SQL {spark().version}",
             "dataset": DATA.name,
             "jurisdiction_count": cnt,
             "years": [2020, 2021, 2022, 2023, 2024],
@@ -275,7 +302,7 @@ def bootstrap():
             "version": "1.2.0",
             "as_of": "21 July 2026",
             "source": SOURCE_LINE,
-            "engine": "Apache Spark SQL 3.5",
+            "engine": f"Apache Spark SQL {spark().version}",
             "years": sorted(int(c) for c in cols),
             "latest_year": 2024,
             "latest_total": c2024,
@@ -489,6 +516,7 @@ def list_custom_datasets():
                 row_count = 0
                 cols = []
 
+            compat = check_fraud_schema_compatibility(cols) if cols else {"compatible": False, "note": "No columns"}
             datasets.append({
                 "id": file.name,
                 "name": file.stem.replace("_", " ").title(),
@@ -499,6 +527,8 @@ def list_custom_datasets():
                 "column_count": len(cols),
                 "columns": cols[:8],
                 "modified_at": stat.st_mtime,
+                "fraud_compatible": compat["compatible"],
+                "fraud_note": compat["note"],
                 "is_demo": file.name in [
                     "global_cyber_threat_telemetry.csv",
                     "india_state_cyber_infrastructure.csv",
@@ -536,22 +566,32 @@ async def upload_custom_dataset(file: UploadFile = File(...)):
         with open(target_path, "wb") as f:
             f.write(content)
 
-        # Validate that it parses
-        records = parse_file_to_records(target_path)
-        if not records:
-            target_path.unlink(missing_ok=True)
-            raise HTTPException(400, "File could not be parsed or contains no data rows.")
+        # Validate & profile via Apache Spark (fallback for Excel formats)
+        if ext in (".csv", ".tsv", ".json", ".jsonl"):
+            profile = profile_dataset_spark(spark(), target_path)
+            if profile["row_count"] == 0:
+                target_path.unlink(missing_ok=True)
+                raise HTTPException(400, "File could not be parsed or contains no data rows.")
+        else:
+            records = parse_file_to_records(target_path)
+            if not records:
+                target_path.unlink(missing_ok=True)
+                raise HTTPException(400, "File could not be parsed or contains no data rows.")
+            profile = profile_dataset(records)
+            profile["fraud_compatibility"] = check_fraud_schema_compatibility(
+                [c["name"] for c in profile["columns"]]
+            )
 
-        profile = profile_dataset(records)
         return {
             "status": "success",
-            "message": f"Successfully uploaded '{filename}' with {len(records)} rows.",
+            "message": f"Successfully uploaded '{filename}' with {profile['row_count']} rows.",
             "dataset": {
                 "id": target_name,
                 "name": safe_stem.replace("_", " ").title(),
                 "filename": target_name,
-                "row_count": len(records),
+                "row_count": profile["row_count"],
                 "column_count": profile["column_count"],
+                "fraud_compatible": profile.get("fraud_compatibility", {}).get("compatible", False),
             },
             "profile": profile
         }
@@ -564,14 +604,20 @@ async def upload_custom_dataset(file: UploadFile = File(...)):
 
 @app.get("/api/custom-datasets/{dataset_id}/profile")
 def get_custom_dataset_profile(dataset_id: str):
-    """Retrieve full statistical schema and recommendation profile for a dataset."""
-    target_path = CUSTOM_DIR / dataset_id
+    """Retrieve full statistical schema and Spark DataFrame profile for a dataset."""
+    target_path = CUSTOM_DIR / Path(dataset_id).name
     if not target_path.exists() or not target_path.is_file():
         raise HTTPException(404, f"Dataset '{dataset_id}' not found.")
 
     try:
+        if target_path.suffix.lower() in (".csv", ".tsv", ".json", ".jsonl"):
+            return profile_dataset_spark(spark(), target_path)
         records = parse_file_to_records(target_path)
-        return profile_dataset(records)
+        profile = profile_dataset(records)
+        profile["fraud_compatibility"] = check_fraud_schema_compatibility(
+            [c["name"] for c in profile["columns"]]
+        )
+        return profile
     except Exception as e:
         raise HTTPException(500, f"Failed to profile dataset: {e}")
 
@@ -639,13 +685,12 @@ def query_custom_dataset(
     dataset_id: str,
     body: Dict[str, Any] = Body(...)
 ):
-    """Execute dynamic analytical aggregation query for 3D visualization rendering."""
-    target_path = CUSTOM_DIR / dataset_id
+    """Execute dynamic analytical aggregation query via Apache Spark for 3D visualization rendering."""
+    target_path = CUSTOM_DIR / Path(dataset_id).name
     if not target_path.exists() or not target_path.is_file():
         raise HTTPException(404, f"Dataset '{dataset_id}' not found.")
 
     try:
-        records = parse_file_to_records(target_path)
         x_col = body.get("x_col")
         y_col = body.get("y_col")
         z_col = body.get("z_col")
@@ -653,9 +698,24 @@ def query_custom_dataset(
         size_col = body.get("size_col")
         agg_func = body.get("agg_func", "sum")
         filters = body.get("filters", {})
-        limit = body.get("limit", 400)
+        limit = int(body.get("limit", 400))
 
-        result = query_dataset(
+        if target_path.suffix.lower() in (".csv", ".tsv", ".json", ".jsonl"):
+            return query_dataset_spark(
+                spark(),
+                target_path,
+                x_col=x_col,
+                y_col=y_col,
+                z_col=z_col,
+                color_col=color_col,
+                size_col=size_col,
+                agg_func=agg_func,
+                limit=limit,
+                filters=filters,
+            )
+
+        records = parse_file_to_records(target_path)
+        return query_dataset(
             records,
             x_col=x_col,
             y_col=y_col,
@@ -666,7 +726,6 @@ def query_custom_dataset(
             limit=limit,
             filters=filters
         )
-        return result
     except Exception as e:
         raise HTTPException(500, f"Query execution failed: {e}")
 
@@ -674,7 +733,7 @@ def query_custom_dataset(
 @app.delete("/api/custom-datasets/{dataset_id}")
 def delete_custom_dataset(dataset_id: str):
     """Delete a custom uploaded dataset (protected against deleting demo datasets)."""
-    target_path = CUSTOM_DIR / dataset_id
+    target_path = CUSTOM_DIR / Path(dataset_id).name
     if not target_path.exists():
         raise HTTPException(404, f"Dataset '{dataset_id}' not found.")
 
@@ -690,3 +749,139 @@ def delete_custom_dataset(dataset_id: str):
         return {"status": "success", "message": f"Dataset '{dataset_id}' removed."}
     except Exception as e:
         raise HTTPException(500, f"Failed to delete dataset: {e}")
+
+
+# ---- Spark SQL Fraud Detection & Investigation Workflow ----------------------
+@app.get("/api/fraud/detect")
+def detect_fraud_get(
+    dataset_id: Optional[str] = None,
+    z_threshold: float = Query(2.8, ge=1.0, le=10.0),
+    city_z_threshold: float = Query(2.4, ge=1.0, le=10.0),
+    velocity_window_minutes: int = Query(20, ge=1, le=240),
+    enable_duplicate_check: bool = True,
+    enable_structuring_check: bool = True,
+    limit: int = Query(200, ge=1, le=1000),
+):
+    """Execute Spark SQL suspicious-activity & fraud pattern detection."""
+    try:
+        return run_fraud_detection(
+            spark(),
+            dataset_id=dataset_id,
+            z_threshold=z_threshold,
+            city_z_threshold=city_z_threshold,
+            velocity_window_minutes=velocity_window_minutes,
+            enable_duplicate_check=enable_duplicate_check,
+            enable_structuring_check=enable_structuring_check,
+            limit=limit,
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"Spark SQL fraud detection failed: {e}")
+
+
+@app.post("/api/fraud/detect")
+def detect_fraud_post(body: Dict[str, Any] = Body(default={})):
+    """Execute configurable Spark SQL suspicious-activity detection via JSON payload."""
+    try:
+        return run_fraud_detection(
+            spark(),
+            dataset_id=body.get("dataset_id"),
+            z_threshold=float(body.get("z_threshold", 2.8)),
+            city_z_threshold=float(body.get("city_z_threshold", 2.4)),
+            velocity_window_minutes=int(body.get("velocity_window_minutes", 20)),
+            enable_duplicate_check=bool(body.get("enable_duplicate_check", True)),
+            enable_structuring_check=bool(body.get("enable_structuring_check", True)),
+            limit=int(body.get("limit", 200)),
+        )
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"Spark SQL fraud detection failed: {e}")
+
+
+@app.get("/api/fraud/investigations")
+def get_fraud_investigations():
+    """Return persisted analyst investigation records."""
+    return {"investigations": list_investigations()}
+
+
+@app.patch("/api/fraud/investigations/{record_id}")
+def patch_fraud_investigation(record_id: str, body: Dict[str, Any] = Body(...)):
+    """Update investigation review status, false-positive flag, and analyst notes."""
+    status = str(body.get("status", "")).strip()
+    if not status:
+        raise HTTPException(400, "Field 'status' is required.")
+    try:
+        entry = update_investigation(
+            record_id=record_id,
+            status=status,
+            notes=str(body.get("notes", "")),
+            reviewer=str(body.get("reviewer", "Fraud Analyst")),
+        )
+        return {"status": "ok", "investigation": entry}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"Investigation update failed: {e}")
+
+
+# ---- Spark SQL Query Explorer ------------------------------------------------
+@app.get("/api/sql/catalog")
+def sql_catalog():
+    """Return live registered Spark SQL temp views, column schemas, and curated sample queries."""
+    try:
+        return get_sql_catalog(spark())
+    except Exception as e:
+        raise HTTPException(500, f"Failed to load Spark SQL catalog: {e}")
+
+
+@app.post("/api/sql/execute")
+def sql_execute(body: Dict[str, Any] = Body(...)):
+    """Execute a validated read-only Spark SQL query against live registered views."""
+    query_str = str(body.get("query", "")).strip()
+    limit = int(body.get("limit", 200))
+    if not query_str:
+        raise HTTPException(400, "Field 'query' must be a non-empty SQL string.")
+    try:
+        result = execute_readonly_sql(spark(), query_str, limit=limit)
+        if result.get("status") == "error":
+            raise HTTPException(400, result.get("error", "SQL execution failed."))
+        return result
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(400, str(e))
+
+
+# ---- Enhanced Crime Category, Law Enforcement Intelligence & Big Data Telemetry ----
+@app.get("/api/analytics/crime-heads")
+def analytics_crime_heads(year: Optional[int] = Query(default=None)):
+    """Run Spark SQL aggregations over official Crime in India Table 9A Crime Heads & Motives."""
+    try:
+        return get_crime_head_analytics(spark(), year=year)
+    except Exception as e:
+        raise HTTPException(500, f"Crime head analytics failed: {e}")
+
+
+@app.get("/api/intelligence/jurisdictions")
+def intelligence_jurisdictions(year: int = Query(default=2024)):
+    """Cross-dataset Spark SQL join prioritizing jurisdictions for analytical decision support."""
+    _validate_year(year)
+    try:
+        return get_jurisdiction_intelligence(spark(), year=year)
+    except Exception as e:
+        raise HTTPException(500, f"Jurisdiction intelligence query failed: {e}")
+
+
+@app.get("/api/bigdata/telemetry")
+def bigdata_telemetry():
+    """Return live Apache Spark runtime config, partitions, and view row telemetry."""
+    try:
+        return get_bigdata_telemetry(spark())
+    except Exception as e:
+        raise HTTPException(500, f"Big Data telemetry failed: {e}")

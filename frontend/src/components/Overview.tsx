@@ -1,7 +1,8 @@
-// Overview of statewise cybercrime registrations and national trends.
+// Overview of Fraud & Cybercrime Registrations powered by Apache Spark SQL
+// Styled with the unified Neoconda + Video-2 Dark Telemetry UI.
 
-import { useMemo, useState, Suspense } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { useEffect, useMemo, useState, Suspense } from 'react';
+import { motion } from 'framer-motion';
 import {
   Area,
   AreaChart,
@@ -15,23 +16,25 @@ import {
 } from 'recharts';
 import {
   Activity,
-  ArrowUpRight,
-  ArrowDownRight,
-  Building2,
-  Calendar,
   ChevronRight,
-  Compass,
-  Landmark,
-  Layers,
-  MapPin,
-  Shield,
+  Cpu,
   ShieldAlert,
+  Terminal,
   TrendingUp,
 } from 'lucide-react';
-import type { OverviewResponse, StateRow, TrendPoint } from '../lib/types';
+import { fetchBigDataTelemetry, runFraudDetection } from '../lib/api';
+import type {
+  BigDataTelemetryResponse,
+  FraudDetectionResponse,
+  OverviewResponse,
+  StateRow,
+  TrendPoint,
+} from '../lib/types';
 import { LazyIndiaMap3D as IndiaMap3D } from '../map/lazy';
-import { CountUp, Skeleton, TrendPill } from './ui';
+import { CountUp, HeadlineReveal, Skeleton, TrendPill } from './ui';
+import { MotionTabs } from './MotionControls';
 import { StripeChartTooltip } from './MotionPrimitives';
+import { useMotionReduced } from '../motion-preferences';
 
 export interface OverviewProps {
   year: number;
@@ -44,6 +47,7 @@ export interface OverviewProps {
   selected: string | null;
   dark: boolean;
   onSelect: (name: string) => void;
+  onNavigate?: (route: 'fraud' | 'sql' | 'analytics', path: string) => void;
 }
 
 const fmt = (n: number) => n.toLocaleString('en-IN');
@@ -66,8 +70,33 @@ export function Overview({
   selected,
   dark,
   onSelect,
+  onNavigate,
 }: OverviewProps) {
-  const [trajectoryMode, setTrajectoryMode] = useState<'volume' | 'velocity'>('volume');
+  const [trajectoryMode, setTrajectoryMode] = useState<'volume' | 'velocity' | 'pillars3d'>('volume');
+  const [fraudSummary, setFraudSummary] = useState<FraudDetectionResponse | null>(null);
+  const [telemetry, setTelemetry] = useState<BigDataTelemetryResponse | null>(null);
+  const reducedMotion = useMotionReduced();
+
+  useEffect(() => {
+    let alive = true;
+    runFraudDetection({ limit: 50 })
+      .then((res) => {
+        if (alive) setFraudSummary(res);
+      })
+      .catch(() => {
+        /* keep null if offline */
+      });
+    fetchBigDataTelemetry()
+      .then((res) => {
+        if (alive) setTelemetry(res);
+      })
+      .catch(() => {
+        /* keep null if offline */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const cases = useMemo(() => {
     const m = new Map<string, number>();
@@ -75,8 +104,9 @@ export function Overview({
     return m;
   }, [states]);
 
-  const stateCount = states.filter((s) => s.category === 'State').length;
-  const utCount = states.filter((s) => s.category === 'Union Territory').length;
+  const hasStates = states.length > 0;
+  const stateCount = hasStates ? states.filter((s) => s.category === 'State').length : null;
+  const utCount = hasStates ? states.filter((s) => s.category === 'Union Territory').length : null;
 
   const sortedStates = useMemo(
     () => [...states].sort((a, b) => b.cases - a.cases),
@@ -88,17 +118,16 @@ export function Overview({
     [sortedStates],
   );
 
-  const highestCases = topJurisdictions[0]?.cases ?? 1;
-  const totalCases = overview?.total_cases ?? 0;
+  const highestCases = topJurisdictions[0]?.cases ?? null;
+  const totalCases = overview?.total_cases ?? null;
 
-  // Longitudinal trajectory data with computed growth rates
   const trajectoryData = useMemo(() => {
     return trends.map((t, idx) => {
-      const prevCases = idx > 0 ? trends[idx - 1]?.cases ?? 0 : null;
+      const prevCases = idx > 0 ? trends[idx - 1]?.cases ?? null : null;
       const velocity =
         prevCases && prevCases > 0
           ? Math.round(((t.cases - prevCases) / prevCases) * 1000) / 10
-          : 0;
+          : null;
       return {
         year: String(t.year),
         cases: t.cases,
@@ -116,83 +145,78 @@ export function Overview({
   );
 
   const top5Share =
-    totalCases > 0 ? ((top5Total / totalCases) * 100).toFixed(1) : '0';
+    totalCases && totalCases > 0 ? ((top5Total / totalCases) * 100).toFixed(1) : null;
 
   const maxHistoricalCases = Math.max(...trends.map((t) => t.cases), 1);
 
+  const pillarBars = useMemo(() => {
+    const list = sortedStates.slice(0, 14);
+    const max = list[0]?.cases || 1;
+    return list.map((s) => ({
+      code: s.state_ut.slice(0, 3).toUpperCase(),
+      name: s.state_ut,
+      cases: s.cases,
+      pct: Math.max(12, Math.round((s.cases / max) * 100)),
+    }));
+  }, [sortedStates]);
+
+  const statePct =
+    overview && totalCases && totalCases > 0
+      ? ((overview.state_cases / totalCases) * 100).toFixed(1)
+      : null;
+  const utPct =
+    overview && totalCases && totalCases > 0
+      ? ((overview.ut_cases / totalCases) * 100).toFixed(1)
+      : null;
+
   return (
     <div className="overview-root">
-      {/* ---------------------------------------------------------------------
-          COMMAND HEADER: Platform Title, Status Badge, and Time Navigator
-          --------------------------------------------------------------------- */}
+      {/* Command Hero Header */}
       <section className="command-hero-header">
         <div className="hero-title-block">
           <div className="telemetry-tag-row">
             <span className="live-pulse-badge">
-              <span className="pulse-dot" />
-              <span>INDIA · 2020–2024</span>
+              <span>FRAUDLENS // SPARK SQL</span>
             </span>
             <span className="telemetry-separator">/</span>
-            <span className="telemetry-meta">STATEWISE CASE DATA</span>
-            <span className="telemetry-separator">/</span>
-            <span className="telemetry-meta">ANNUAL CYCLE {year}</span>
+            <span className="telemetry-meta">CALENDAR YEAR {year} · 36 JURISDICTIONS</span>
           </div>
 
-          <h1 className="hero-headline">
-            Cybercrime registrations
-            <span className="hero-gradient-text"> across India.</span>
-          </h1>
+          <HeadlineReveal className="hero-headline" text="Big Data Fraud & Cybercrime Intelligence" />
           <p className="hero-lead">
-            Explore recorded cases by state and union territory, compare years, and inspect the underlying dataset.
+            Aggregated first information reports across 28 States and 8 Union Territories, analyzed with Apache Spark SQL.
           </p>
         </div>
 
-        {/* Tactile Year Pill Timeline */}
+        {/* Year Pill Timeline */}
         <div className="hero-timeline-card">
           <div className="timeline-header">
             <span className="timeline-title">REPORTING CYCLE</span>
-            <span className="timeline-active-tag">{year} FISCAL</span>
+            <span className="timeline-active-tag">{year}</span>
           </div>
-          <div className="timeline-buttons-row">
-            {years.map((y) => {
-              const active = year === y;
-              return (
-                <button
-                  key={y}
-                  className={`timeline-year-btn ${active ? 'active' : ''}`}
-                  onClick={() => onYearChange(y)}
-                  aria-pressed={active}
-                >
-                  {active && (
-                    <motion.div
-                      className="timeline-pill-active"
-                      layoutId="activeTimelinePill"
-                      transition={{ type: 'spring', stiffness: 450, damping: 32 }}
-                    />
-                  )}
-                  <span className="year-num">{y}</span>
-                </button>
-              );
-            })}
-          </div>
+          <MotionTabs
+            value={year}
+            options={years.map((item) => ({ value: item, label: item }))}
+            onChange={onYearChange}
+            label="Choose a reporting year"
+            className="timeline-buttons-row"
+            tabClassName="timeline-year-btn"
+            indicatorClassName="timeline-pill-active"
+          />
         </div>
       </section>
 
-      {/* ---------------------------------------------------------------------
-          ASYMMETRIC COMMAND STAGE: Grand Volume Metrics & Interactive 3D Radar
-          --------------------------------------------------------------------- */}
+      {/* Main Grid: Video-2 KPI + Chart Console on left, 3D Geospatial Radar on right */}
       <div className="asymmetric-command-grid">
-        {/* Left Column: National Volume & Trajectory Console */}
         <div className="command-primary-col">
-          {/* Grand National Volume Tile */}
-          <div className="grand-volume-tile">
-            <div className="tile-ambient-glow" />
+          {/* National Volume Tile */}
+          <div className="grand-volume-tile v2-card">
             <div className="grand-tile-header">
               <div className="tile-badge-group">
                 <span className="tile-icon-box">
                   <ShieldAlert size={16} />
                 </span>
-                <span className="tile-label">TOTAL REGISTERED CYBER CRIMES</span>
+                <span className="tile-label">REGISTERED CASES ({year})</span>
               </div>
               {yoyDelta !== null && (
                 <TrendPill value={yoyDelta} label={`vs ${year - 1}`} />
@@ -201,14 +225,17 @@ export function Overview({
 
             <div className="grand-number-row">
               <div className="grand-display-number">
-                {loading || !overview ? (
-                  <Skeleton height={58} width={280} />
-                ) : (
+                {loading ? (
+                  <Skeleton height={54} width={240} />
+                ) : overview ? (
                   <CountUp value={overview.total_cases} />
+                ) : (
+                  <span className="unavailable-dash">—</span>
                 )}
               </div>
+
               <div className="grand-sparkline-shelf">
-                <div className="shelf-label">5-YR TRAJECTORY</div>
+                <div className="shelf-label">2020–2024 SERIES</div>
                 <div className="micro-sparkline-bars">
                   {trends.map((t) => (
                     <div
@@ -232,157 +259,190 @@ export function Overview({
               <div className="split-meta-row">
                 <div className="split-item">
                   <span className="split-dot state-dot" />
-                  <span className="split-name">States ({stateCount}):</span>
-                  <strong className="split-val">
-                    {loading || !overview ? '—' : fmt(overview.state_cases)}
+                  <span className="split-name">States ({stateCount ?? '—'}):</span>
+                  <strong className="split-val tabular-num">
+                    {overview ? fmt(overview.state_cases) : '—'}
                   </strong>
-                  <span className="split-pct">
-                    ({totalCases > 0 ? ((overview!.state_cases / totalCases) * 100).toFixed(1) : 0}%)
-                  </span>
+                  <span className="split-pct">({statePct ?? '—'}%)</span>
                 </div>
                 <div className="split-item">
                   <span className="split-dot ut-dot" />
-                  <span className="split-name">Union Territories ({utCount}):</span>
-                  <strong className="split-val">
-                    {loading || !overview ? '—' : fmt(overview.ut_cases)}
+                  <span className="split-name">Union Territories ({utCount ?? '—'}):</span>
+                  <strong className="split-val tabular-num">
+                    {overview ? fmt(overview.ut_cases) : '—'}
                   </strong>
-                  <span className="split-pct">
-                    ({totalCases > 0 ? ((overview!.ut_cases / totalCases) * 100).toFixed(1) : 0}%)
-                  </span>
+                  <span className="split-pct">({utPct ?? '—'}%)</span>
                 </div>
               </div>
 
               <div className="split-progress-track">
                 <div
                   className="split-fill-states"
-                  style={{ width: `${totalCases > 0 ? (overview!.state_cases / totalCases) * 100 : 98}%` }}
+                  style={{ width: `${statePct ? Number(statePct) : 0}%` }}
                 />
                 <div
                   className="split-fill-uts"
-                  style={{ width: `${totalCases > 0 ? (overview!.ut_cases / totalCases) * 100 : 2}%` }}
+                  style={{ width: `${utPct ? Number(utPct) : 0}%` }}
                 />
               </div>
             </div>
           </div>
 
-          {/* Longitudinal Trajectory Chart Console */}
-          <div className="trajectory-console-tile">
+          {/* Trajectory Console Tile */}
+          <div className="trajectory-console-tile v2-card">
             <div className="console-header-row">
               <div className="console-title-group">
                 <TrendingUp size={16} className="console-icon" />
                 <div>
-                  <h3 className="console-title">Longitudinal Crime Trajectory</h3>
-                  <p className="console-sub">Multi-year national registered incident momentum (2020–2024)</p>
+                  <h3 className="console-title">Longitudinal Trajectory (2020–2024)</h3>
+                  <p className="console-sub">Switch between volume trend, YoY velocity, and 3D jurisdiction pillars.</p>
                 </div>
               </div>
 
-              <div className="trajectory-mode-switch">
-                <button
-                  className={`mode-btn ${trajectoryMode === 'volume' ? 'active' : ''}`}
-                  onClick={() => setTrajectoryMode('volume')}
-                >
-                  Volume
-                </button>
-                <button
-                  className={`mode-btn ${trajectoryMode === 'velocity' ? 'active' : ''}`}
-                  onClick={() => setTrajectoryMode('velocity')}
-                >
-                  Velocity (% YoY)
-                </button>
-              </div>
+              <MotionTabs
+                value={trajectoryMode}
+                options={[
+                  { value: 'volume', label: 'Volume' },
+                  { value: 'velocity', label: 'YoY %' },
+                  { value: 'pillars3d', label: 'Top 10' },
+                ]}
+                onChange={setTrajectoryMode}
+                label="Chart measure"
+                className="trajectory-mode-switch"
+                tabClassName="mode-btn"
+              />
             </div>
 
-            <div className="trajectory-chart-wrapper">
-              <ResponsiveContainer width="100%" height={230}>
-                {trajectoryMode === 'volume' ? (
-                  <AreaChart data={trajectoryData} margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="areaGradientPrimary" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#635BFF" stopOpacity={0.4} />
-                        <stop offset="95%" stopColor="#635BFF" stopOpacity={0.0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke={dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'} vertical={false} />
+            <div className="trajectory-chart-wrapper" aria-label="Registered cases chart">
+              {trajectoryMode === 'pillars3d' ? (
+                <ResponsiveContainer width="100%" height={230}>
+                  <BarChart
+                    data={pillarBars}
+                    margin={{ top: 10, right: 10, left: 10, bottom: 0 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(148,163,184,0.12)" vertical={false} />
                     <XAxis
-                      dataKey="year"
-                      stroke={dark ? '#64748B' : '#94A3B8'}
-                      fontSize={11}
+                      dataKey="code"
+                      stroke="#94A3B8"
+                      fontSize={10.5}
                       fontFamily="var(--font-mono)"
                       tickLine={false}
                       axisLine={false}
                     />
                     <YAxis
-                      stroke={dark ? '#64748B' : '#94A3B8'}
-                      fontSize={11}
+                      stroke="#94A3B8"
+                      fontSize={10.5}
                       fontFamily="var(--font-mono)"
                       tickLine={false}
                       axisLine={false}
-                      tickFormatter={(v) => (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : v)}
+                      tickFormatter={(v) => (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : String(v))}
                     />
-                    <ChartTooltip content={<StripeChartTooltip valueFormatter={(v) => fmt(v)} unit="FIRs" />} />
-                    <Area
-                      type="monotone"
-                      dataKey="cases"
-                      name="Registered FIRs"
-                      stroke="#635BFF"
-                      strokeWidth={2.5}
-                      fillOpacity={1}
-                      fill="url(#areaGradientPrimary)"
-                      animationDuration={700}
-                    />
-                  </AreaChart>
-                ) : (
-                  <BarChart data={trajectoryData} margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke={dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)'} vertical={false} />
-                    <XAxis
-                      dataKey="year"
-                      stroke={dark ? '#64748B' : '#94A3B8'}
-                      fontSize={11}
-                      fontFamily="var(--font-mono)"
-                      tickLine={false}
-                      axisLine={false}
-                    />
-                    <YAxis
-                      stroke={dark ? '#64748B' : '#94A3B8'}
-                      fontSize={11}
-                      fontFamily="var(--font-mono)"
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(v) => `${v}%`}
-                    />
-                    <ChartTooltip content={<StripeChartTooltip valueFormatter={(v) => `${v}%`} unit="YoY growth" />} />
+                    <ChartTooltip content={<StripeChartTooltip valueFormatter={(v) => fmt(v)} unit="cases" />} />
                     <Bar
-                      dataKey="velocity"
-                      name="YoY Growth Rate"
-                      fill="#0EA5E9"
+                      dataKey="cases"
+                      name="Registered cases"
+                      fill="#0D9488"
                       radius={[4, 4, 0, 0]}
-                      animationDuration={700}
+                      onClick={(d) => d?.name && onSelect(d.name)}
                     />
                   </BarChart>
-                )}
-              </ResponsiveContainer>
+                </ResponsiveContainer>
+              ) : trends.length === 0 ? (
+                <div className="empty-intel-state small">
+                  <p>Trajectory data unavailable while backend is offline.</p>
+                </div>
+              ) : (
+                <ResponsiveContainer width="100%" height={230}>
+                  {trajectoryMode === 'volume' ? (
+                    <AreaChart data={trajectoryData} margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
+                      <defs>
+                        <linearGradient id="areaGradientNeon" x1="0" y1="0" x2="0" y2="1">
+                          <stop offset="5%" stopColor="#00FF41" stopOpacity={0.38} />
+                          <stop offset="95%" stopColor="#00E5FF" stopOpacity={0.0} />
+                        </linearGradient>
+                      </defs>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                      <XAxis
+                        dataKey="year"
+                        stroke="#7C8CA0"
+                        fontSize={11}
+                        fontFamily="var(--font-mono)"
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <YAxis
+                        stroke="#7C8CA0"
+                        fontSize={11}
+                        fontFamily="var(--font-mono)"
+                        tickLine={false}
+                        axisLine={false}
+                        tickFormatter={(v) => (v >= 1000 ? `${(v / 1000).toFixed(0)}k` : v)}
+                      />
+                      <ChartTooltip content={<StripeChartTooltip valueFormatter={(v) => fmt(v)} unit="cases" />} />
+                      <Area
+                        type="monotone"
+                        dataKey="cases"
+                        name="Registered cases"
+                        stroke="#00FF41"
+                        strokeWidth={2.5}
+                        fillOpacity={1}
+                        fill="url(#areaGradientNeon)"
+                        animationDuration={700}
+                        isAnimationActive={!reducedMotion}
+                      />
+                    </AreaChart>
+                  ) : (
+                    <BarChart data={trajectoryData} margin={{ top: 10, right: 10, left: 10, bottom: 0 }}>
+                      <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.06)" vertical={false} />
+                      <XAxis
+                        dataKey="year"
+                        stroke="#7C8CA0"
+                        fontSize={11}
+                        fontFamily="var(--font-mono)"
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <YAxis
+                        stroke="#7C8CA0"
+                        fontSize={11}
+                        fontFamily="var(--font-mono)"
+                        tickLine={false}
+                        axisLine={false}
+                        tickFormatter={(v) => `${v}%`}
+                      />
+                      <ChartTooltip content={<StripeChartTooltip valueFormatter={(v) => `${v}%`} unit="YoY" />} />
+                      <Bar
+                        dataKey="velocity"
+                        name="YoY Growth Rate"
+                        fill="#00E5FF"
+                        radius={[4, 4, 0, 0]}
+                        animationDuration={700}
+                        isAnimationActive={!reducedMotion}
+                      />
+                    </BarChart>
+                  )}
+                </ResponsiveContainer>
+              )}
             </div>
           </div>
         </div>
 
-        {/* Right Column: Interactive 3D Geospatial Live Radar */}
+        {/* Right Column: Interactive 3D Geospatial Radar */}
         <div className="command-geospatial-col">
-          <div className="geospatial-radar-card">
+          <div className="geospatial-radar-card v2-card">
             <div className="radar-header-bar">
               <div className="radar-status-pill">
-                <span className="live-ping" />
-                <span className="radar-status-text">INDIA 3D MAP</span>
+                <span className="radar-status-text">3D CHOROPLETH MAP · ANNUAL SERIES</span>
               </div>
-              <span className="radar-meta-badge">36 BOUNDARIES EXTRACTED</span>
+              <span className="radar-hint-text">Click any jurisdiction for dossier</span>
             </div>
 
-            {/* 3D Map Viewport Frame */}
             <div className="radar-viewport-stage">
               <Suspense
                 fallback={
                   <div className="map-loading-stage">
                     <div className="map-spinner" />
-                    <span>Mounting WebGL Choropleth Engine…</span>
+                    <span>Projecting 36 administrative boundaries…</span>
                   </div>
                 }
               >
@@ -396,65 +456,82 @@ export function Overview({
                 />
               </Suspense>
 
-              {/* Viewport Floating Footer */}
               <div className="radar-floating-footer">
-                <span>Case range: 0–{fmt(highestCases)}</span>
-                <span className="radar-instruction">Select a state to open its dossier</span>
+                <span>
+                  {highestCases != null
+                    ? `Peak volume: ${fmt(highestCases)} cases`
+                    : 'Peak volume: —'}
+                </span>
+                <a className="radar-instruction" href="/app/map">
+                  Open full 3D cockpit ↗
+                </a>
               </div>
             </div>
 
-            {/* Concentration Stat Footer */}
             <div className="concentration-stat-bar">
               <div className="concentration-icon-box">
                 <Activity size={15} />
               </div>
               <div className="concentration-text">
-                <strong>{top5Share}%</strong> of all cybercrime in {year} is concentrated across the top 5 states ({fmt(top5Total)} cases).
+                {top5Share !== null ? (
+                  <>
+                    <strong>{top5Share}%</strong> of all cybercrime in {year} is concentrated across the top 5 jurisdictions ({fmt(top5Total)} cases).
+                  </>
+                ) : (
+                  'Top-5 concentration unavailable while data is loading.'
+                )}
               </div>
             </div>
           </div>
         </div>
       </div>
 
-      {/* ---------------------------------------------------------------------
-          TACTICAL HOTSPOTS LEADERBOARD: Interactive High-Velocity State Tiles
-          --------------------------------------------------------------------- */}
+      {/* Top 8 High-Volume Jurisdictions Grid (Video 1 numbered cards + Video 2 bars) */}
       <section className="hotspots-section">
         <div className="section-title-row">
           <div>
-            <h2 className="section-title">Highest case counts</h2>
-            <p className="section-sub">Highest reported police-registered incident volumes for reporting cycle {year}</p>
+            <h2 className="section-title">Highest Registration Volume</h2>
+            <p className="section-sub">
+              Top jurisdictions ranked by registered cases in {year}. Click any card to inspect its dossier.
+            </p>
           </div>
-          <span className="section-count-badge">Top {topJurisdictions.length} of 36</span>
+          <span className="section-count-badge">
+            {hasStates ? `Top ${topJurisdictions.length} of ${states.length}` : 'Data unavailable'}
+          </span>
         </div>
 
         <div className="hotspots-grid">
-          {loading ? (
+          {loading && states.length === 0 ? (
             Array.from({ length: 8 }).map((_, idx) => (
               <div key={idx} className="hotspot-skeleton-card">
-                <Skeleton height={110} />
+                <Skeleton height={124} />
               </div>
             ))
+          ) : topJurisdictions.length === 0 ? (
+            <div className="empty-intel-state">
+              <p>Jurisdiction volume data unavailable. Ensure the Spark SQL backend is running.</p>
+            </div>
           ) : (
             topJurisdictions.map((state, idx) => {
               const rank = idx + 1;
               const isSelected = selected === state.state_ut;
-              const share = totalCases > 0 ? ((state.cases / totalCases) * 100).toFixed(1) : '0';
-              const barWidth = Math.max(4, (state.cases / highestCases) * 100);
+              const share = totalCases && totalCases > 0 ? ((state.cases / totalCases) * 100).toFixed(1) : '—';
+              const barWidth = highestCases && highestCases > 0 ? Math.max(4, (state.cases / highestCases) * 100) : 0;
 
               return (
-                <motion.div
+                <motion.button
+                  type="button"
                   key={state.state_ut}
-                  className={`hotspot-tile ${isSelected ? 'active-tile' : ''}`}
-                  whileHover={{ y: -2 }}
-                  whileTap={{ scale: 0.98 }}
+                  className={`hotspot-tile v2-card ${isSelected ? 'active-tile' : ''}`}
+                  whileHover={reducedMotion ? undefined : { y: -3 }}
+                  whileTap={reducedMotion ? undefined : { scale: 0.98 }}
                   transition={{ duration: 0.16 }}
                   onClick={() => onSelect(state.state_ut)}
                 >
                   <div className="tile-top-row">
                     <div className="tile-rank-group">
                       <span className={`rank-badge ${rank <= 3 ? `rank-${rank}` : ''}`}>
-                        #{rank}
+                        {String(rank).padStart(2, '0')}
                       </span>
                       <span className="state-name">{state.state_ut}</span>
                     </div>
@@ -464,8 +541,8 @@ export function Overview({
                   </div>
 
                   <div className="tile-numbers-row">
-                    <span className="cases-count">{fmt(state.cases)}</span>
-                    <span className="share-text">{share}% of nat'l</span>
+                    <span className="cases-count tabular-num">{fmt(state.cases)}</span>
+                    <span className="share-text">{share}% of India</span>
                   </div>
 
                   <div className="tile-progress-track">
@@ -473,12 +550,100 @@ export function Overview({
                   </div>
 
                   <div className="tile-action-row">
-                    <span className="action-link">Open State Dossier</span>
+                    <span className="action-link">Inspect dossier</span>
                     <ChevronRight size={12} className="chevron" />
                   </div>
-                </motion.div>
+                </motion.button>
               );
             })
+          )}
+        </div>
+      </section>
+
+      {/* Live Spark SQL Fraud Engine & Big Data Cluster Strip */}
+      <section className="overview-spark-band">
+        <div className="panel-card">
+          <div className="panel-card-header">
+            <div className="panel-card-title">
+              <ShieldAlert size={15} />
+              <span>Algorithmic Fraud Detection Telemetry (Spark SQL)</span>
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={() => onNavigate('fraud', '/app/fraud')}
+              >
+                Open Fraud Workbench <ChevronRight size={13} />
+              </button>
+            )}
+          </div>
+          {fraudSummary ? (
+            <div className="overview-mini-metrics">
+              <div>
+                <span>Records Scanned</span>
+                <strong>{fmt(fraudSummary.summary.total_records_processed)}</strong>
+              </div>
+              <div>
+                <span>Suspicious Flagged</span>
+                <strong style={{ color: '#FFB000' }}>
+                  {fmt(fraudSummary.summary.suspicious_records_identified)} (
+                  {fraudSummary.summary.flag_rate_pct}%)
+                </strong>
+              </div>
+              <div>
+                <span>Spark DAG Time</span>
+                <strong>{fraudSummary.execution_duration_ms} ms</strong>
+              </div>
+              <div>
+                <span>Dataset Provenance</span>
+                <strong>Synthetic Demo (Requires Review)</strong>
+              </div>
+            </div>
+          ) : (
+            <p className="muted-caption">Connect to backend to view live Spark SQL fraud metrics.</p>
+          )}
+        </div>
+
+        <div className="panel-card">
+          <div className="panel-card-header">
+            <div className="panel-card-title">
+              <Cpu size={15} />
+              <span>Apache Spark SQL Cluster Views</span>
+            </div>
+            {onNavigate && (
+              <button
+                type="button"
+                className="btn-ghost btn-sm"
+                onClick={() => onNavigate('sql', '/app/sql')}
+              >
+                <Terminal size={12} /> Open SQL Explorer <ChevronRight size={13} />
+              </button>
+            )}
+          </div>
+          {telemetry ? (
+            <div className="overview-mini-metrics">
+              <div>
+                <span>Spark Engine</span>
+                <strong>Apache Spark {telemetry.spark_version}</strong>
+              </div>
+              <div>
+                <span>Registered Views</span>
+                <strong>{telemetry.registered_views.length} Temp Views</strong>
+              </div>
+              <div>
+                <span>Parallelism / Shuffle</span>
+                <strong>
+                  {telemetry.default_parallelism} cores · {telemetry.shuffle_partitions} parts
+                </strong>
+              </div>
+              <div>
+                <span>Catalog Probe</span>
+                <strong>{telemetry.total_probe_ms} ms</strong>
+              </div>
+            </div>
+          ) : (
+            <p className="muted-caption">Loading live Spark session configuration…</p>
           )}
         </div>
       </section>

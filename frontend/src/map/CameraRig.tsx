@@ -7,9 +7,10 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { cameraStore, useCameraStore } from './cameraStore';
+import { useMotionReduced } from '../motion-preferences';
 
 function easeInOutCubic(t: number): number {
-  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  return 1 - Math.pow(1 - t, 3);
 }
 
 interface AnimState {
@@ -26,15 +27,38 @@ export function CameraRig() {
   const { camera } = useThree();
   const controlsRef = useRef<OrbitControlsImpl>(null);
   const store = useCameraStore();
+  const reducedMotion = useMotionReduced();
   const anim = useRef<AnimState | null>(null);
   const goalNonce = useRef<number | null>(null);
 
   // Pick up new goals from the store.
   useEffect(() => {
     const goal = store.goal;
-    if (!goal || goal.nonce === goalNonce.current) return;
+    if (!goal) return;
+    if (reducedMotion) {
+      camera.position.set(...goal.position);
+      const controls = controlsRef.current;
+      if (controls) {
+        controls.target.set(...goal.target);
+        controls.update();
+      }
+      anim.current = null;
+      goalNonce.current = goal.nonce;
+      cameraStore.clearGoal();
+      return;
+    }
+    if (goal.nonce === goalNonce.current) return;
     goalNonce.current = goal.nonce;
     const controls = controlsRef.current;
+    if (goal.duration <= 0) {
+      camera.position.set(...goal.position);
+      if (controls) {
+        controls.target.set(...goal.target);
+        controls.update();
+      }
+      cameraStore.clearGoal();
+      return;
+    }
     const fromPos = camera.position.clone();
     const fromTarget = controls ? controls.target.clone() : new THREE.Vector3();
     anim.current = {
@@ -46,7 +70,7 @@ export function CameraRig() {
       duration: Math.max(0.2, goal.duration),
       nonce: goal.nonce,
     };
-  }, [store.goal, camera]);
+  }, [store.goal, camera, reducedMotion]);
 
   // Cancel animation when the user grabs the map.
   useEffect(() => {
@@ -80,12 +104,12 @@ export function CameraRig() {
   return (
     <OrbitControls
       ref={controlsRef}
-      enableDamping
+      enableDamping={!reducedMotion}
       dampingFactor={0.08}
       rotateSpeed={0.55}
       zoomSpeed={0.8}
       panSpeed={0.7}
-      minDistance={2.2}
+      minDistance={1.2}
       maxDistance={26}
       maxPolarAngle={Math.PI / 2.05}
       minPolarAngle={0.15}

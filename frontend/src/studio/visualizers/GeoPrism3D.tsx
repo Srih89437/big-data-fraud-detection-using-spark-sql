@@ -46,8 +46,8 @@ export function GeoPrism3D({ data, dark = true }: GeoPrism3DProps) {
           position: 'absolute',
           top: 14,
           left: 14,
-          background: 'rgba(15, 23, 42, 0.9)',
-          border: '1px solid rgba(245, 158, 11, 0.4)',
+          background: 'rgba(10, 14, 20, 0.92)',
+          border: '1px solid rgba(0, 255, 65, 0.4)',
           borderRadius: 8,
           padding: '6px 12px',
           color: '#f8fafc',
@@ -59,8 +59,8 @@ export function GeoPrism3D({ data, dark = true }: GeoPrism3DProps) {
         }}
       >
         <span style={{ color: '#94a3b8' }}>MAPPING METRIC: </span>
-        <strong style={{ color: '#fbbf24' }}>{valCol}</strong>
-        <span style={{ marginLeft: 8, color: '#38bdf8' }}>({casesMap.size} jurisdictions)</span>
+        <strong style={{ color: '#00FF41' }}>{valCol}</strong>
+        <span style={{ marginLeft: 8, color: '#00E5FF' }}>({casesMap.size} jurisdictions)</span>
       </div>
     </div>
   );

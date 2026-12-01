@@ -5,40 +5,44 @@
 import { motion, useMotionValue, useTransform, animate } from 'framer-motion';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowDownRight, ArrowUpRight, Minus, HelpCircle } from 'lucide-react';
+import { useMotionReduced } from '../motion-preferences';
+import { motionTokens } from '../motion-tokens';
 
 export const reduceMotion = () =>
   typeof window !== 'undefined' &&
   window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+const formatIndianNumber = (n: number) => n.toLocaleString('en-IN');
 
 /** Smooth count-up number that respects reduced-motion and Indian locale formatting. */
 export function CountUp({
   value,
-  duration = 0.85,
+  duration = motionTokens.duration.count,
   decimals = 0,
-  format = (n: number) => n.toLocaleString('en-IN'),
+  format = formatIndianNumber,
 }: {
   value: number;
   duration?: number;
   decimals?: number;
   format?: (n: number) => string;
 }) {
+  const motionReduced = useMotionReduced() || reduceMotion();
   const mv = useMotionValue(0);
   const rounded = useTransform(mv, (v) => format(fix(v, decimals)));
-  const [text, setText] = useState(() => format(fix(value, decimals)));
+  const [text, setText] = useState(() => format(fix(motionReduced ? value : 0, decimals)));
 
   useEffect(() => {
-    if (reduceMotion()) {
+    if (motionReduced) {
       mv.set(value);
       setText(format(fix(value, decimals)));
       return;
     }
-    const controls = animate(mv, value, { duration, ease: [0.16, 1, 0.3, 1] });
+    const controls = animate(mv, value, { duration, ease: motionTokens.ease.out });
     const unsub = rounded.on('change', (v) => setText(v));
     return () => {
       controls.stop();
       unsub();
     };
-  }, [value, duration, decimals, mv, rounded, format]);
+  }, [value, duration, decimals, mv, rounded, format, motionReduced]);
 
   return <span className="tabular-num">{text}</span>;
 }
@@ -165,15 +169,43 @@ export function Reveal({
   delay?: number;
   className?: string;
 }) {
+  const motionReduced = useMotionReduced() || reduceMotion();
   return (
     <motion.div
       className={className}
-      initial={reduceMotion() ? false : { opacity: 0, y: 12 }}
+      initial={motionReduced ? false : { opacity: 0, y: 12 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.42, delay, ease: [0.16, 1, 0.3, 1] }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.12 }}
+      transition={{ duration: motionTokens.duration.panel, delay: motionReduced ? 0 : delay, ease: motionTokens.ease.out }}
     >
       {children}
     </motion.div>
+  );
+}
+
+export function HeadlineReveal({ text, className = '' }: { text: string; className?: string }) {
+  const motionReduced = useMotionReduced() || reduceMotion();
+  return (
+    <h1 className={className} aria-label={text}>
+      {text.split(' ').map((word, index) => (
+        <span className="headline-word-mask" key={`${word}-${index}`} aria-hidden="true">
+          <motion.span
+            className="headline-word"
+            initial={motionReduced ? false : { y: '110%' }}
+            animate={{ y: 0 }}
+            transition={{
+              duration: 0.42,
+              delay: motionReduced ? 0 : index * motionTokens.stagger,
+              ease: motionTokens.ease.out,
+            }}
+          >
+            {word}
+          </motion.span>
+          {index < text.split(' ').length - 1 ? ' ' : ''}
+        </span>
+      ))}
+    </h1>
   );
 }
 

@@ -1,9 +1,11 @@
 import { useMemo, useState, useEffect, useRef } from 'react';
 import * as THREE from 'three';
-import { Canvas, useFrame } from '@react-three/fiber';
+import { useFrame } from '@react-three/fiber';
+import { VisibleCanvas } from '../../VisibleCanvas';
 import { OrbitControls, Html, Grid } from '@react-three/drei';
 import { Play, Pause, RotateCcw, FastForward } from 'lucide-react';
 import type { QueryResult } from '../types';
+import { useMotionReduced } from '../../motion-preferences';
 
 interface TimeProgression3DProps {
   data: QueryResult;
@@ -28,16 +30,19 @@ function TimeBarItem({
 }) {
   const meshRef = useRef<THREE.Mesh>(null);
   const currentHeight = useRef(0.05);
+  const reducedMotion = useMotionReduced();
 
   useFrame((_, delta) => {
     if (!meshRef.current) return;
-    currentHeight.current = THREE.MathUtils.damp(currentHeight.current, height, 10, delta);
+    currentHeight.current = reducedMotion
+      ? height
+      : THREE.MathUtils.damp(currentHeight.current, height, 10, delta);
     meshRef.current.scale.y = Math.max(0.01, currentHeight.current);
     meshRef.current.position.y = (currentHeight.current * 0.8) / 2;
   });
 
   const t = Math.min(1, Math.max(0, height / 3.0));
-  const color = new THREE.Color(dark ? '#38bdf8' : '#0284c7').lerp(new THREE.Color('#f59e0b'), t);
+  const color = new THREE.Color('#00E5FF').lerp(new THREE.Color('#00FF41'), t);
 
   return (
     <group position={[x, 0, z]}>
@@ -55,6 +60,7 @@ function TimeBarItem({
 }
 
 export function TimeProgression3D({ data, timeCol = 'Date', dark = true }: TimeProgression3DProps) {
+  const reducedMotion = useMotionReduced();
   const records = data.points || (data as any).records || [];
   const meta = data.meta || (data as any).metadata || {};
   const yCol = meta.y_col || 'val';
@@ -82,7 +88,8 @@ export function TimeProgression3D({ data, timeCol = 'Date', dark = true }: TimeP
   const currentFrame = timeFrames[frameIdx] || timeFrames[0] || { time: 'N/A', items: [] };
 
   useEffect(() => {
-    if (!isPlaying || timeFrames.length <= 1) {
+    if (reducedMotion && isPlaying) setIsPlaying(false);
+    if (reducedMotion || !isPlaying || timeFrames.length <= 1) {
       if (timerRef.current) window.clearInterval(timerRef.current);
       return;
     }
@@ -92,14 +99,14 @@ export function TimeProgression3D({ data, timeCol = 'Date', dark = true }: TimeP
     return () => {
       if (timerRef.current) window.clearInterval(timerRef.current);
     };
-  }, [isPlaying, speed, timeFrames.length]);
+  }, [isPlaying, speed, timeFrames.length, reducedMotion]);
 
   const items = currentFrame.items.slice(0, 18);
   const maxVal = Math.max(1, ...items.map((it) => Number(it[yCol] ?? 0)));
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-      <Canvas shadows camera={{ position: [6, 6, 6], fov: 42 }}>
+      <VisibleCanvas shadows camera={{ position: [6, 6, 6], fov: 42 }}>
         <ambientLight intensity={dark ? 0.7 : 0.9} />
         <directionalLight position={[8, 12, 8]} intensity={1.5} castShadow />
 
@@ -138,7 +145,7 @@ export function TimeProgression3D({ data, timeCol = 'Date', dark = true }: TimeP
         })}
 
         <OrbitControls makeDefault minDistance={3} maxDistance={20} maxPolarAngle={Math.PI / 2 - 0.05} />
-      </Canvas>
+      </VisibleCanvas>
 
       {/* Floating 4D Time Playback Control Deck */}
       <div
@@ -161,6 +168,8 @@ export function TimeProgression3D({ data, timeCol = 'Date', dark = true }: TimeP
       >
         <button
           onClick={() => setIsPlaying(!isPlaying)}
+          disabled={reducedMotion}
+          aria-label={isPlaying ? 'Pause timeline' : 'Play timeline'}
           style={{
             background: isPlaying ? '#e11d48' : '#f59e0b',
             border: 'none',

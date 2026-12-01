@@ -1,12 +1,24 @@
-import { CheckCircle2, MapPin, Hash, Calendar, Type } from 'lucide-react';
+import { MapPin, Hash, Calendar, Type, Cpu, ShieldAlert, AlertTriangle } from 'lucide-react';
 import type { DatasetProfile } from './types';
 
 interface DatasetProfilerProps {
   profile: DatasetProfile;
+  onScanFraud?: () => void;
 }
 
-export function DatasetProfiler({ profile }: DatasetProfilerProps) {
-  const { columns, row_count, column_count, filename } = profile;
+export function DatasetProfiler({ profile, onScanFraud }: DatasetProfilerProps) {
+  const {
+    columns,
+    row_count,
+    distinct_row_count,
+    duplicate_row_count,
+    column_count,
+    filename,
+    engine,
+    partitions,
+    processing_ms,
+    fraud_compatibility,
+  } = profile;
 
   const getTypeIcon = (type: string, semantic: string) => {
     if (semantic === 'india_state_ut') return <MapPin size={12} className="type-icon-geo" />;
@@ -22,20 +34,74 @@ export function DatasetProfiler({ profile }: DatasetProfilerProps) {
         <div>
           <h3 className="profiler-title">{filename} · Statistical Schema Profiler</h3>
           <p className="profiler-subtitle">
-            Autonomous type inference, null ratio checks, unique cardinality, and distribution analysis
+            Type inference, null ratio checks, unique cardinality, and distribution analysis
           </p>
         </div>
         <div className="profiler-kpis">
+          {engine && (
+            <div className="profiler-kpi-pill">
+              <span>ENGINE</span>
+              <strong><Cpu size={12} style={{ display: 'inline', verticalAlign: '-2px' }} /> {engine}</strong>
+            </div>
+          )}
           <div className="profiler-kpi-pill">
             <span>ROWS</span>
             <strong>{row_count.toLocaleString()}</strong>
           </div>
+          {distinct_row_count !== undefined && (
+            <div className="profiler-kpi-pill">
+              <span>DISTINCT</span>
+              <strong>{distinct_row_count.toLocaleString()}</strong>
+            </div>
+          )}
+          {duplicate_row_count !== undefined && (
+            <div className="profiler-kpi-pill">
+              <span>DUPLICATES</span>
+              <strong>{duplicate_row_count.toLocaleString()}</strong>
+            </div>
+          )}
           <div className="profiler-kpi-pill">
             <span>COLUMNS</span>
             <strong>{column_count}</strong>
           </div>
+          {processing_ms !== undefined && (
+            <div className="profiler-kpi-pill">
+              <span>SPARK TIME</span>
+              <strong>{processing_ms} ms ({partitions ?? 1}p)</strong>
+            </div>
+          )}
         </div>
       </div>
+
+      {fraud_compatibility && (
+        <div
+          className={`notice-banner ${
+            fraud_compatibility.compatible ? 'notice-banner--ok' : 'notice-banner--warn'
+          }`}
+          style={{ marginBottom: 14, justifyContent: 'space-between' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            {fraud_compatibility.compatible ? <ShieldAlert size={16} /> : <AlertTriangle size={16} />}
+            <div>
+              <strong>
+                {fraud_compatibility.compatible
+                  ? 'Compatible with Spark SQL Fraud Detection Engine'
+                  : 'Not Transaction Fraud Detection Compatible'}
+                :
+              </strong>{' '}
+              {fraud_compatibility.note}
+              {fraud_compatibility.supported_rules.length > 0 && (
+                <span> · Supported Rules: {fraud_compatibility.supported_rules.join(', ')}</span>
+              )}
+            </div>
+          </div>
+          {fraud_compatibility.compatible && onScanFraud && (
+            <button type="button" className="btn-primary btn-sm" onClick={onScanFraud}>
+              <ShieldAlert size={13} /> Scan in Fraud Engine
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Detailed Columns Table */}
       <div className="profiler-table-wrap">

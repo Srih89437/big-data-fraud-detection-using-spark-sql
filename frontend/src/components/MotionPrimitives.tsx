@@ -1,9 +1,8 @@
 import type { ReactNode } from 'react';
-import { motion, type HTMLMotionProps } from 'framer-motion';
+import { animate, motion, useMotionValue, type HTMLMotionProps } from 'framer-motion';
+import { useMotionReduced } from '../motion-preferences';
+import { motionTokens } from '../motion-tokens';
 
-/**
- * Shared card interaction with a restrained lift on hover and press.
- */
 interface InteractiveCardProps extends HTMLMotionProps<'div'> {
   children: ReactNode;
   className?: string;
@@ -14,14 +13,37 @@ export function InteractiveCard({
   children,
   className = '',
   elevated = false,
+  style,
+  onPointerMove,
+  onPointerLeave,
   ...props
 }: InteractiveCardProps) {
+  const reducedMotion = useMotionReduced();
+  const rotateX = useMotionValue(0);
+  const rotateY = useMotionValue(0);
+
   return (
     <motion.div
       className={`stripe-card ${elevated ? 'stripe-card-elevated' : ''} ${className}`}
-      whileHover={{ y: -2 }}
-      whileTap={{ scale: 0.99 }}
-      transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+      style={{ ...style, rotateX, rotateY, transformPerspective: 900 }}
+      whileHover={reducedMotion ? undefined : { y: -2 }}
+      whileTap={reducedMotion ? undefined : { scale: 0.98 }}
+      transition={{ duration: motionTokens.duration.micro, ease: motionTokens.ease.out }}
+      onPointerMove={(event) => {
+        if (!reducedMotion && event.pointerType === 'mouse') {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const x = (event.clientX - bounds.left) / bounds.width - 0.5;
+          const y = (event.clientY - bounds.top) / bounds.height - 0.5;
+          rotateX.set(-y * 6);
+          rotateY.set(x * 6);
+        }
+        onPointerMove?.(event);
+      }}
+      onPointerLeave={(event) => {
+        animate(rotateX, 0, { ...motionTokens.spring });
+        animate(rotateY, 0, { ...motionTokens.spring });
+        onPointerLeave?.(event);
+      }}
       {...props}
     >
       {children}
@@ -29,13 +51,9 @@ export function InteractiveCard({
   );
 }
 
-/**
- * Stripe-grade Recharts Custom Tooltip.
- * Calm, luminous, tactile popover with tabular figures, crisp border, and multi-layer soft shadow.
- */
 interface StripeChartTooltipProps {
   active?: boolean;
-  payload?: any[];
+  payload?: Array<{ color?: string; fill?: string; stroke?: string; name?: string; value?: number | string }>;
   label?: string | number;
   valueFormatter?: (val: number) => string;
   unit?: string;
@@ -52,10 +70,10 @@ export function StripeChartTooltip({
 
   return (
     <div className="stripe-chart-tooltip" role="tooltip">
-      {label && <div className="stripe-tooltip-header">{label}</div>}
+      {label !== undefined && <div className="stripe-tooltip-header">{label}</div>}
       <div className="stripe-tooltip-body">
         {payload.map((item, idx) => {
-          const color = item.color || item.fill || item.stroke || '#635BFF';
+          const color = item.color || item.fill || item.stroke || '#00FF41';
           const name = item.name || 'Value';
           const val = typeof item.value === 'number' ? valueFormatter(item.value) : item.value;
           return (

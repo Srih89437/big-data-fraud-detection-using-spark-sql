@@ -9,6 +9,8 @@ export interface CustomDatasetMeta {
   columns: string[];
   modified_at: number;
   is_demo: boolean;
+  fraud_compatible?: boolean;
+  fraud_note?: string;
 }
 
 export interface ColumnProfile {
@@ -27,30 +29,24 @@ export interface ColumnProfile {
   median?: number;
 }
 
-export interface Recommendation {
-  type: 'bar_matrix_3d' | 'scatter_3d' | 'bubble_3d' | 'surface_3d' | 'time_series_3d' | 'geo_map_3d';
-  title: string;
-  reason: string;
-  confidence: number;
-  mappings: {
-    x?: string;
-    y?: string;
-    z?: string;
-    height?: string;
-    color?: string;
-    size?: string;
-    time?: string;
-    geo?: string;
-  };
-}
-
 export interface DatasetProfile {
   dataset_id: string;
   filename: string;
   row_count: number;
+  distinct_row_count?: number;
+  duplicate_row_count?: number;
   column_count: number;
   columns: ColumnProfile[];
-  recommendations: Recommendation[];
+  engine?: string;
+  partitions?: number;
+  processing_ms?: number;
+  fraud_compatibility?: {
+    compatible: boolean;
+    has_ground_truth_labels: boolean;
+    supported_rules: string[];
+    missing_fields: string[];
+    note: string;
+  };
 }
 
 export interface PreviewData {

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { lazy, Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import {
   UploadCloud,
   FileSpreadsheet,
@@ -21,23 +21,34 @@ import type {
   DatasetProfile,
   QueryResult,
   VizType,
-  Recommendation,
 } from './types';
-import { BarMatrix3D } from './visualizers/BarMatrix3D';
-import { ScatterPlot3D } from './visualizers/ScatterPlot3D';
-import { BubbleCluster3D } from './visualizers/BubbleCluster3D';
-import { SurfaceTerrain3D } from './visualizers/SurfaceTerrain3D';
-import { TimeProgression3D } from './visualizers/TimeProgression3D';
-import { GeoPrism3D } from './visualizers/GeoPrism3D';
+const BarMatrix3D = lazy(() => import('./visualizers/BarMatrix3D').then((module) => ({ default: module.BarMatrix3D })));
+const ScatterPlot3D = lazy(() => import('./visualizers/ScatterPlot3D').then((module) => ({ default: module.ScatterPlot3D })));
+const BubbleCluster3D = lazy(() => import('./visualizers/BubbleCluster3D').then((module) => ({ default: module.BubbleCluster3D })));
+const SurfaceTerrain3D = lazy(() => import('./visualizers/SurfaceTerrain3D').then((module) => ({ default: module.SurfaceTerrain3D })));
+const TimeProgression3D = lazy(() => import('./visualizers/TimeProgression3D').then((module) => ({ default: module.TimeProgression3D })));
+const GeoPrism3D = lazy(() => import('./visualizers/GeoPrism3D').then((module) => ({ default: module.GeoPrism3D })));
 import { DataPreviewTable } from './DataPreviewTable';
 import { DatasetProfiler } from './DatasetProfiler';
 import { API_BASE } from '../lib/api';
+import { MotionSlider } from '../components/MotionControls';
+
+const VIZ_TYPES: VizType[] = [
+  'bar_matrix_3d',
+  'scatter_3d',
+  'bubble_3d',
+  'surface_3d',
+  'time_series_3d',
+  'geo_map_3d',
+];
 
 interface DatasetStudioProps {
   dark?: boolean;
+  onOpenFraudScan?: (datasetId: string) => void;
 }
 
-export function DatasetStudio({ dark = true }: DatasetStudioProps) {
+export function DatasetStudio({ dark = true, onOpenFraudScan }: DatasetStudioProps) {
+  const chartSpecifiedInUrl = useRef(Boolean(new URLSearchParams(window.location.search).get('chart')));
   const [datasets, setDatasets] = useState<CustomDatasetMeta[]>([]);
   const [activeDatasetId, setActiveDatasetId] = useState<string | null>(null);
   const [loadingDatasets, setLoadingDatasets] = useState(false);
@@ -50,7 +61,10 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
   const [profileError, setProfileError] = useState<string | null>(null);
 
   // Visualization state
-  const [vizType, setVizType] = useState<VizType>('bar_matrix_3d');
+  const [vizType, setVizType] = useState<VizType>(() => {
+    const requested = new URLSearchParams(window.location.search).get('chart');
+    return VIZ_TYPES.find((type) => type === requested) ?? 'bar_matrix_3d';
+  });
   const [xCol, setXCol] = useState<string>('');
   const [yCol, setYCol] = useState<string>('');
   const [zCol, setZCol] = useState<string>('');
@@ -58,6 +72,13 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
   const [sizeCol, setSizeCol] = useState<string>('');
   const [aggFunc, setAggFunc] = useState<string>('sum');
   const [heightScale, setHeightScale] = useState<number>(1.2);
+
+  useEffect(() => {
+    const url = new URL(window.location.href);
+    if (vizType === 'bar_matrix_3d') url.searchParams.delete('chart');
+    else url.searchParams.set('chart', vizType);
+    window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  }, [vizType]);
 
   // Dynamic Query Result
   const [queryResult, setQueryResult] = useState<QueryResult | null>(null);
@@ -123,12 +144,12 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
           const catCols = data.columns.filter((c) => c.inferred_type === 'categorical');
           const geoCols = data.columns.filter((c) => c.semantic_type === 'india_state_ut');
           if (geoCols.length > 0 && numCols.length > 0) {
-            setVizType('geo_map_3d');
+            if (!chartSpecifiedInUrl.current) setVizType('geo_map_3d');
             setXCol(geoCols[0].name);
             setYCol(numCols[0].name);
             setAggFunc('sum');
           } else {
-            setVizType('bar_matrix_3d');
+            if (!chartSpecifiedInUrl.current) setVizType('bar_matrix_3d');
             setXCol(catCols[0]?.name || data.columns[0].name);
             setYCol(numCols[0]?.name || catCols[0]?.name || data.columns[0].name);
             setZCol(numCols[1]?.name || '');
@@ -269,9 +290,9 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
               <h2 className="studio-title">Dataset Studio</h2>
               <span className="studio-version-tag">CSV DATA WORKSPACE</span>
             </div>
-            <p className="studio-tagline">
-              Load a dataset, review its columns, and explore it with interactive 3D charts.
-            </p>
+            <div className="studio-tagline">
+              Apache Spark DataFrame profiler, missing/duplicate audit, schema compatibility check &amp; 3D exploration.
+            </div>
           </div>
         </div>
 
@@ -338,7 +359,7 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
             />
             <UploadCloud size={20} className="dropzone-icon" />
             <div className="dropzone-text">
-              <strong>Upload Custom Telemetry</strong>
+              <strong>Upload your own data</strong>
               <span>CSV, TSV, JSON, JSONL</span>
             </div>
             {uploading && <div className="dropzone-loader">Ingesting…</div>}
@@ -367,7 +388,7 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
           {/* Dataset Library Header */}
           <div className="sidebar-section-header">
             <FileSpreadsheet size={13} />
-            <span>INGESTED REPOSITORIES ({datasets.length})</span>
+            <span>Your datasets ({datasets.length})</span>
             <button className="icon-refresh-btn" onClick={fetchDatasets} title="Refresh dataset list">
               <RefreshCw size={11} className={loadingDatasets ? 'spin' : ''} />
             </button>
@@ -402,6 +423,11 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
                   </div>
 
                   <div className="dataset-item-badges">
+                    {d.fraud_compatible && (
+                      <span className="demo-badge" title="Schema compatible with Fraud Detection Engine">
+                        FRAUD
+                      </span>
+                    )}
                     {d.is_demo ? (
                       <span className="demo-badge">REF</span>
                     ) : (
@@ -441,7 +467,7 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
                 )}
 
                 {queryResult && queryResult.points.length > 0 ? (
-                  <>
+                  <Suspense fallback={<div className="studio-chart-error" role="status">Preparing chart…</div>}>
                     {vizType === 'bar_matrix_3d' && (
                       <BarMatrix3D data={queryResult} heightScale={heightScale} dark={dark} />
                     )}
@@ -460,7 +486,7 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
                     {vizType === 'geo_map_3d' && (
                       <GeoPrism3D data={queryResult} dark={dark} />
                     )}
-                  </>
+                  </Suspense>
                 ) : (
                   <div className="studio-empty-viz">
                     <Activity size={32} />
@@ -477,12 +503,12 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
               <div className="studio-inspector">
                 <div className="inspector-header">
                   <Sliders size={13} />
-                  <span>3D VARIABLE MAPPING</span>
+                  <span>Choose chart settings</span>
                 </div>
 
                 {/* 3D Visualization Type Selector */}
                 <div className="inspector-group">
-                  <label className="inspector-label">VISUALIZATION ENGINE</label>
+                  <label className="inspector-label">Chart type</label>
                   <div className="viz-type-grid">
                     {[
                       { id: 'bar_matrix_3d', label: 'Bar Matrix 3D' },
@@ -587,18 +613,15 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
                 </div>
 
                 <div className="inspector-group">
-                  <div className="inspector-slider-header">
-                    <label className="inspector-label">ELEVATION SCALE</label>
-                    <span className="slider-val">{heightScale.toFixed(1)}×</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.4"
-                    max="3.0"
-                    step="0.1"
+                  <MotionSlider
+                    label="Chart height"
+                    min={0.4}
+                    max={3}
+                    step={0.1}
                     value={heightScale}
-                    onChange={(e) => setHeightScale(parseFloat(e.target.value))}
-                    className="inspector-range"
+                    onChange={setHeightScale}
+                    formatValue={(value) => `${value.toFixed(1)}×`}
+                    className="inspector-motion-slider"
                   />
                 </div>
               </div>
@@ -610,7 +633,14 @@ export function DatasetStudio({ dark = true }: DatasetStudioProps) {
           )}
 
           {activeTab === 'profile' && profile && (
-            <DatasetProfiler profile={profile} />
+            <DatasetProfiler
+              profile={profile}
+              onScanFraud={
+                onOpenFraudScan && activeDatasetId
+                  ? () => onOpenFraudScan(activeDatasetId)
+                  : undefined
+              }
+            />
           )}
         </div>
       </div>

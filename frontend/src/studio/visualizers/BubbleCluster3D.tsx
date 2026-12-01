@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import * as THREE from 'three';
-import { Canvas } from '@react-three/fiber';
+import { VisibleCanvas } from '../../VisibleCanvas';
 import { OrbitControls, Html, Grid } from '@react-three/drei';
 import type { QueryResult } from '../types';
 
@@ -42,16 +42,10 @@ function BubbleItem({
         }}
       >
         <sphereGeometry args={[radius, 24, 24]} />
-        <meshPhysicalMaterial
-          color={hovered ? '#38bdf8' : color}
-          transmission={0.4}
-          opacity={0.88}
-          transparent
-          roughness={0.2}
-          metalness={0.1}
-          ior={1.4}
-          emissive={hovered ? '#0284c7' : color}
-          emissiveIntensity={hovered ? 0.5 : 0.15}
+        <meshStandardMaterial
+          color={hovered ? '#38BDF8' : color}
+          roughness={0.38}
+          metalness={0.14}
         />
       </mesh>
 
@@ -59,8 +53,8 @@ function BubbleItem({
         <Html position={[0, radius + 0.3, 0]} center zIndexRange={[50, 0]} style={{ pointerEvents: 'none' }}>
           <div
             style={{
-              background: 'rgba(15, 23, 42, 0.95)',
-              border: '1px solid rgba(56, 189, 248, 0.5)',
+              background: 'rgba(10, 14, 20, 0.96)',
+              border: '1px solid rgba(0, 255, 65, 0.5)',
               borderRadius: 6,
               padding: '6px 10px',
               color: '#f8fafc',
@@ -72,7 +66,7 @@ function BubbleItem({
           >
             <div>{xCol}: <strong>{record[xCol]}</strong></div>
             <div>{yCol}: <strong>{Number(record[yCol] ?? 0).toLocaleString()}</strong></div>
-            {sizeCol && <div>{sizeCol}: <strong style={{ color: '#fbbf24' }}>{Number(record[sizeCol] ?? 0).toLocaleString()}</strong></div>}
+            {sizeCol && <div>{sizeCol}: <strong style={{ color: '#00FF41' }}>{Number(record[sizeCol] ?? 0).toLocaleString()}</strong></div>}
           </div>
         </Html>
       )}
@@ -86,14 +80,23 @@ export function BubbleCluster3D({ data, dark = true }: BubbleCluster3DProps) {
   const xCol = meta.x_col || 'x';
   const yCol = meta.y_col || 'y';
   const sizeCol = meta.size_col || meta.y_col || 'val';
+  const validRecords = records.filter((record: Record<string, unknown>) => {
+    const value = Number(record[yCol] ?? record.y_val);
+    const size = Number(record[sizeCol] ?? record.size_val ?? record[yCol] ?? record.y_val);
+    return Number.isFinite(value) && Number.isFinite(size);
+  });
 
   const { bubbles } = useMemo(() => {
     let minX = Infinity, maxX = -Infinity;
     let minY = Infinity, maxY = -Infinity;
     let minSize = Infinity, maxSize = -Infinity;
 
-    for (const r of records) {
-      const vx = Number(r[xCol] ?? r.x_label ?? 0);
+    const xCategories = [...new Set(validRecords.map((record: Record<string, unknown>) =>
+      String(record[xCol] ?? record.x_label ?? ''),
+    ))];
+    for (const [index, r] of validRecords.entries()) {
+      const rawX = Number(r[xCol] ?? r.x_label);
+      const vx = Number.isFinite(rawX) ? rawX : index;
       const vy = Number(r[yCol] ?? r.y_val ?? 0);
       const vs = Number(r[sizeCol] ?? r.size_val ?? r.y_val ?? 1);
       if (!isNaN(vx)) { minX = Math.min(minX, vx); maxX = Math.max(maxX, vx); }
@@ -110,8 +113,9 @@ export function BubbleCluster3D({ data, dark = true }: BubbleCluster3DProps) {
     const spanSize = maxSize - minSize || 1;
 
     const spread = 7;
-    const bubbles = records.map((r: any, i: number) => {
-      const vx = Number(r[xCol] ?? r.x_label ?? 0);
+    const bubbles = validRecords.map((r: Record<string, unknown>, i: number) => {
+      const rawX = Number(r[xCol] ?? r.x_label);
+      const vx = Number.isFinite(rawX) ? rawX : xCategories.indexOf(String(r[xCol] ?? r.x_label ?? ''));
       const vy = Number(r[yCol] ?? r.y_val ?? 0);
       const vs = Number(r[sizeCol] ?? r.size_val ?? r.y_val ?? 1);
 
@@ -125,7 +129,7 @@ export function BubbleCluster3D({ data, dark = true }: BubbleCluster3DProps) {
       const radius = 0.15 + sizeNorm * 0.55;
 
       const t = (vy - minY) / spanY;
-      const color = new THREE.Color('#38bdf8').lerp(new THREE.Color('#f59e0b'), t);
+      const color = new THREE.Color('#00E5FF').lerp(new THREE.Color('#00FF41'), t);
       const rec = {
         ...r,
         [xCol]: r[xCol] ?? r.x_label ?? `Point ${i + 1}`,
@@ -142,11 +146,20 @@ export function BubbleCluster3D({ data, dark = true }: BubbleCluster3DProps) {
     });
 
     return { bubbles };
-  }, [records, xCol, yCol, sizeCol]);
+  }, [validRecords, xCol, yCol, sizeCol]);
+
+  if (validRecords.length === 0) {
+    return (
+      <div className="studio-chart-error" role="status">
+        <strong>This chart can’t be drawn with these columns.</strong>
+        <p>Choose columns with numeric values for the vertical axis and bubble size.</p>
+      </div>
+    );
+  }
 
   return (
     <div style={{ width: '100%', height: '100%', position: 'relative' }}>
-      <Canvas shadows camera={{ position: [8, 6, 8], fov: 42 }}>
+      <VisibleCanvas shadows camera={{ position: [8, 6, 8], fov: 42 }}>
         <ambientLight intensity={dark ? 0.7 : 0.9} />
         <directionalLight position={[10, 15, 10]} intensity={1.5} castShadow />
         <directionalLight position={[-10, 8, -8]} intensity={0.5} color="#94a3b8" />
@@ -176,7 +189,7 @@ export function BubbleCluster3D({ data, dark = true }: BubbleCluster3DProps) {
         ))}
 
         <OrbitControls makeDefault minDistance={4} maxDistance={25} maxPolarAngle={Math.PI / 2 - 0.05} />
-      </Canvas>
+      </VisibleCanvas>
     </div>
   );
 }

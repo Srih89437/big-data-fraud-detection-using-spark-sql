@@ -5,7 +5,7 @@ from pathlib import Path
 from src.spark_engine import get_spark, analyze_transactions, analyze_crimes, load_csv_spark
 from src.demo_data import ensure_demo_data
 
-st.set_page_config(page_title="Crime & Fraud Intelligence", page_icon="🛡️", layout="wide")
+st.set_page_config(page_title="Crime & Fraud Data Dashboard", page_icon="🛡️", layout="wide")
 st.markdown("""
 <style>
 .block-container{padding-top:1.5rem;max-width:1450px}
@@ -15,7 +15,7 @@ div[data-testid="stDataFrame"]{border:1px solid #263449;border-radius:10px}
 """, unsafe_allow_html=True)
 
 ensure_demo_data()
-st.title("🛡️ Crime & Fraud Intelligence")
+st.title("🛡️ Crime & Fraud Data Dashboard")
 st.caption("Big Data Fraud Detection for Crime and Law Enforcement using Apache Spark SQL")
 st.info("Educational analytics prototype. A flagged record is an anomaly for human review, not proof of fraud or criminal conduct.")
 

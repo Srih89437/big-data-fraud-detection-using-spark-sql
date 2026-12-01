@@ -1,218 +1,129 @@
-// Methodology: Technical Documentation & Provenance Standards.
-// Details exact administrative data sources, Survey of India / DataMeet cartographic provenance,
-// statistical definitions, compute engine architecture, and strict limitations.
+// Technical Specs & Methodology — Neoconda Specs/About Dark Telemetry Layout
 
-import { Database, MapPin, AlertCircle, Cpu, Scale, CheckCircle2 } from 'lucide-react';
-import { Reveal } from './ui';
-
-const MethodologyPanel = ({
-  index,
-  icon: Icon,
-  title,
-  subtitle,
-  children,
-  action,
-}: {
-  index: string;
-  icon: React.ElementType;
-  title: string;
-  subtitle: string;
-  children: React.ReactNode;
-  action?: React.ReactNode;
-}) => (
-  <div
-    className="method-doc-panel"
-  >
-    <div className="method-panel-header">
-      <div className="method-panel-icon-wrap">
-        <Icon size={18} />
-      </div>
-      <div className="method-panel-titles">
-        <span className="method-panel-index">{index}</span>
-        <h3 className="method-panel-title">{title}</h3>
-        <p className="method-panel-subtitle">{subtitle}</p>
-      </div>
-      {action && <div className="method-panel-action">{action}</div>}
-    </div>
-    <div className="method-panel-body">{children}</div>
-  </div>
-);
+import { AlertCircle, MapPin, Terminal, Database, ShieldCheck, BookOpen } from 'lucide-react';
 
 export function Methodology() {
   return (
-    <div className="section-container">
-      {/* Hero Header */}
-      <Reveal className="section-hero">
-        <div className="hero-content">
-          <div className="hero-eyebrow">
-            <span className="eyebrow-accent" />
-            <span className="eyebrow-text">TECHNICAL DOCUMENTATION</span>
-            <span className="eyebrow-rule" />
+    <article className="section-container about-data-page">
+      <header className="section-hero">
+        <div className="hero-title-block">
+          <div className="telemetry-tag-row">
+            <span className="live-pulse-badge">
+              <span>TECHNICAL SPECS // METHODOLOGY</span>
+            </span>
           </div>
-          <h1 className="hero-title">
-            Provenance, Engine &
-            <span className="hero-em"> Interpretive Limits.</span>
-          </h1>
+          <h1 className="hero-title">Spark SQL Pipeline &amp; Data Methodology</h1>
           <p className="hero-desc">
-            A short guide to the dataset, state boundaries, Spark SQL processing, and the limits of these counts.
+            What these figures include, how Apache Spark SQL processes them, and key analytical caveats.
           </p>
         </div>
-      </Reveal>
+      </header>
 
-      {/* Data interpretation */}
-      <Reveal delay={0.05} className="methodology-alert-banner">
-        <div className="alert-banner-icon">
-          <AlertCircle size={22} />
-        </div>
-        <div className="alert-banner-text">
-          <strong>How to read these numbers</strong>
+      <section className="methodology-alert-banner v2-card" aria-labelledby="registered-cases-title">
+        <AlertCircle size={22} aria-hidden="true" />
+        <div>
+          <strong id="registered-cases-title">Registered FIR counts — not population-adjusted crime rates.</strong>
           <p>
-            Figures represent registered cybercrime cases. They are not a count of every incident, losses in money, complaints,
-            or convictions.
+            Counts are police-registered First Information Reports (FIRs) and are not normalized per lakh population. Higher totals can reflect stronger cyber-reporting infrastructure rather than higher victimization risk.
           </p>
         </div>
-      </Reveal>
+      </section>
 
-      {/* Docs Grid */}
-      <div className="method-docs-grid">
-        {/* Panel 1 */}
-        <MethodologyPanel
-          index="§ 14"
-          icon={Database}
-          title="Case Statistics Provenance"
-          subtitle="Statewise case counts · 2020–2024"
-        >
-          <dl className="editorial-spec-list">
-            <dt>Primary Source</dt>
-            <dd>
-              The bundled statewise cybercrime dataset covering calendar years 2020 through 2024.
-            </dd>
+      {/* Numbered Methodological Rules (Video 1 style) */}
+      <div className="method-numbered-grid">
+        <div className="method-rule-card v2-card">
+          <span className="feature-num">01</span>
+          <div>
+            <h3>Official Source &amp; Period</h3>
+            <p>
+              Covers all 28 States and 8 Union Territories across calendar years 2020–2024 (180 observations). Sourced from <em>Crime in India</em>, released via Press Information Bureau on 21 July 2026.{' '}
+              <a
+                href="https://www.pib.gov.in/PressReleasePage.aspx?PRID=2287039&lang=1&reg=3"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Read official PIB release ↗
+              </a>
+            </p>
+          </div>
+        </div>
 
-            <dt>Coverage</dt>
-            <dd>
-              28 states and 8 union territories, with yearly case counts for 2020–2024.
-            </dd>
+        <div className="method-rule-card v2-card">
+          <span className="feature-num">02</span>
+          <div>
+            <h3>Apache Spark SQL Architecture</h3>
+            <p>
+              Powered by PySpark 4.0.1 running locally via FastAPI. The <code>state_cyber_crimes</code> view executes Catalyst SQL aggregations, YoY velocity ratios, 5-year CAGR, and national share computations with a 60-second TTL cache.
+            </p>
+          </div>
+        </div>
 
-            <dt>What Figures Represent</dt>
-            <dd>
-              <div className="spec-check-item positive-check">
-                <CheckCircle2 size={14} />
-                <span>Counts of registered cybercrime cases by jurisdiction and year.</span>
-              </div>
-            </dd>
+        <div className="method-rule-card v2-card">
+          <span className="feature-num">03</span>
+          <div>
+            <h3>Geospatial Boundaries &amp; Projection</h3>
+            <p>
+              3D India map boundaries use Lambert Conic Conformal projection (parallels 12.5°N, 32.0°N) with polylabel interior anchors.{' '}
+              <span className="about-boundary-inline">
+                <MapPin size={13} aria-hidden="true" /> Map data: geoBoundaries India ADM1 (CC BY 2.5 IN) — for analytical orientation only, not a legal claim.
+              </span>
+            </p>
+          </div>
+        </div>
 
-            <dt>What Figures Do NOT Represent</dt>
-            <dd>
-              <div className="spec-check-item negative-check">
-                <AlertCircle size={14} />
-                <span>Unreported incidents, financial losses, or population-adjusted rates.</span>
-              </div>
-            </dd>
-          </dl>
-        </MethodologyPanel>
-
-        {/* Panel 2 */}
-        <MethodologyPanel
-          index="§ 15"
-          icon={MapPin}
-          title="Cartographic & Geospatial Standards"
-          subtitle="Bundled India state and union territory boundaries"
-          action={
-            <span className="panel-stat-pill">
-              <MapPin size={13} />
-              <span>WGS84 / CRS84</span>
-            </span>
-          }
-        >
-          <dl className="editorial-spec-list">
-            <dt>Boundary Dataset</dt>
-            <dd>
-              The boundary layer covers all 36 jurisdictions, including Goa and the island territories.
-            </dd>
-
-            <dt>Attribution & Licence</dt>
-            <dd>
-              The map uses the bundled geoBoundaries data under its Creative Commons Attribution 2.5 India licence.
-            </dd>
-
-            <dt>Projection & Verification</dt>
-            <dd>
-              WGS84 coordinates are projected with d3-geo and displayed as separate jurisdiction shapes in the 3D map.
-            </dd>
-          </dl>
-        </MethodologyPanel>
-
-        {/* Panel 3 */}
-        <MethodologyPanel
-          index="§ 16"
-          icon={Cpu}
-          title="Compute Engine & Spark SQL Processing"
-          subtitle="Backend calculations and dashboard API"
-          action={
-            <span className="panel-stat-pill">
-              <Cpu size={13} />
-              <span>SPARK SQL 3.5 + FASTAPI</span>
-            </span>
-          }
-        >
-          <dl className="editorial-spec-list">
-            <dt>Query Execution</dt>
-            <dd>
-              Aggregations, rankings, category totals, and yearly matrices are calculated with
-              <strong> Apache Spark SQL</strong> in the backend.
-            </dd>
-
-            <dt>API Endpoints</dt>
-            <dd>
-              FastAPI endpoints provide:
-              <ul className="api-endpoint-list">
-                <li><code>GET /api/overview?year={'{y}'}</code> — National aggregates & jurisdiction counts</li>
-                <li><code>GET /api/states?year={'{y}'}</code> — Statewise case counts and administrative types</li>
-                <li><code>GET /api/trends</code> — Five-year all-India historical registration trajectory</li>
-                <li><code>GET /api/state/{'{name}'}</code> — Deep 2020–2024 historical dossier for specific jurisdiction</li>
-                <li><code>GET /api/years</code> — Available reporting calendar periods</li>
-              </ul>
-            </dd>
-
-            <dt>Deterministic Caching</dt>
-            <dd>
-              Client-side LRU memory caching ensures rapid state switching and camera transitions without duplicate network fetches.
-            </dd>
-          </dl>
-        </MethodologyPanel>
-
-        {/* Panel 4 */}
-        <MethodologyPanel
-          index="§ 17"
-          icon={Scale}
-          title="Dataset Notes"
-          subtitle="Baseline case counts and custom uploads are kept separate"
-          action={
-            <span className="panel-stat-pill">
-              <Scale size={13} />
-              <span>DATA SCOPE</span>
-            </span>
-          }
-        >
-          <dl className="editorial-spec-list">
-            <dt>Dashboard data</dt>
-            <dd>
-              Statewise case counts drive the overview, map, dossier, and national analytics.
-            </dd>
-
-            <dt>Other indicators</dt>
-            <dd>
-              Other bundled indicators are not included in statewise totals or map calculations.
-            </dd>
-
-            <dt>Dataset Studio</dt>
-            <dd>
-              Uploaded datasets can be explored separately and do not change the dashboard's baseline figures.
-            </dd>
-          </dl>
-        </MethodologyPanel>
+        <div className="method-rule-card v2-card">
+          <span className="feature-num">04</span>
+          <div>
+            <h3>Dataset Studio Isolation</h3>
+            <p>
+              Custom fraud/transaction CSV/JSON files uploaded in Dataset Studio are profiled and queried independently of the official 2020–2024 statewise reference tables.
+            </p>
+          </div>
+        </div>
       </div>
 
-    </div>
+      {/* Technical Specification Matrix (Video 1 Specs style) */}
+      <div className="specs-grid method-specs-grid">
+        <div className="spec-category v2-card">
+          <h3 className="spec-cat-title"><Terminal size={14} /> Compute &amp; API</h3>
+          <div className="spec-items">
+            <div className="spec-row"><span className="spec-label">Engine</span><span className="spec-value">Apache Spark 4.0.1</span></div>
+            <div className="spec-row"><span className="spec-label">Backend</span><span className="spec-value">FastAPI + Uvicorn</span></div>
+            <div className="spec-row"><span className="spec-label">Cache TTL</span><span className="spec-value">60s In-Memory</span></div>
+            <div className="spec-row"><span className="spec-label">Health Probe</span><span className="spec-value">/api/health</span></div>
+          </div>
+        </div>
+
+        <div className="spec-category v2-card">
+          <h3 className="spec-cat-title"><Database size={14} /> Statistical Rules</h3>
+          <div className="spec-items">
+            <div className="spec-row"><span className="spec-label">YoY Velocity</span><span className="spec-value">(Yt − Yt−1) / Yt−1</span></div>
+            <div className="spec-row"><span className="spec-label">5-Yr CAGR</span><span className="spec-value">(Y24 / Y20)^(1/4) − 1</span></div>
+            <div className="spec-row"><span className="spec-label">Zero Baselines</span><span className="spec-value">Null-safe (no 0/0)</span></div>
+            <div className="spec-row"><span className="spec-label">CSV Security</span><span className="spec-value">BOM + Formula Guard</span></div>
+          </div>
+        </div>
+
+        <div className="spec-category v2-card">
+          <h3 className="spec-cat-title"><ShieldCheck size={14} /> Data Limitations</h3>
+          <div className="spec-items">
+            <div className="spec-row"><span className="spec-label">Scope</span><span className="spec-value">Registered FIRs only</span></div>
+            <div className="spec-row"><span className="spec-label">Unreported Crime</span><span className="spec-value">Not captured</span></div>
+            <div className="spec-row"><span className="spec-label">Population Norm</span><span className="spec-value">Raw counts shown</span></div>
+            <div className="spec-row"><span className="spec-label">Zero Cells</span><span className="spec-value">Genuine reported 0s</span></div>
+          </div>
+        </div>
+
+        <div className="spec-category v2-card">
+          <h3 className="spec-cat-title"><BookOpen size={14} /> Client Stack</h3>
+          <div className="spec-items">
+            <div className="spec-row"><span className="spec-label">UI Framework</span><span className="spec-value">React 18 + TypeScript</span></div>
+            <div className="spec-row"><span className="spec-label">3D WebGL</span><span className="spec-value">Three.js + R3F</span></div>
+            <div className="spec-row"><span className="spec-label">2D Charts</span><span className="spec-value">Recharts + Custom 3D</span></div>
+            <div className="spec-row"><span className="spec-label">Bundler</span><span className="spec-value">Vite 8</span></div>
+          </div>
+        </div>
+      </div>
+    </article>
   );
 }
